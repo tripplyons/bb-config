@@ -687,6 +687,18 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /** Best-effort archive of a finished worker or reviewer thread so bb can retire its worktree. */
+  async function archiveChildThread(node: BoardNode): Promise<void> {
+    const fresh = board.getNode(node.id) ?? node;
+    if (!fresh.threadId || fresh.data.archived) return;
+    try {
+      await bb.sdk.threads.archive({ threadId: fresh.threadId });
+      board.updateNode(fresh.id, { data: { archived: true } });
+    } catch (error) {
+      bb.log.warn(`could not archive ${fresh.threadId}: ${message(error)}`);
+    }
+  }
+
   async function stopLiveWork(run: Run, reason: string): Promise<number> {
     let stopped = 0;
     for (const intent of board.listNodes(run.id, "intent", { statuses: [...LIVE_INTENT, "unmerged"] })) {
@@ -702,7 +714,8 @@ export default async function plugin(bb: BbPluginApi) {
         }
         stopped += 1;
       }
-      board.finishIntent(intent.id, { status: "stopped", summary: "", origin: "blackboard", error: reason });
+      const finished = board.finishIntent(intent.id, { status: "stopped", summary: "", origin: "blackboard", error: reason });
+      await archiveChildThread(finished);
     }
     const review = board.liveReview(run.id);
     if (review) {
@@ -714,7 +727,8 @@ export default async function plugin(bb: BbPluginApi) {
           // The reviewer may already be idle.
         }
       }
-      board.failReview(review.id, reason);
+      const failed = board.failReview(review.id, reason);
+      await archiveChildThread(failed);
     }
     for (const q of board.listNodes(run.id, "question", { statuses: ["open"] })) {
       board.updateNode(q.id, { status: "answered", data: { answer: null, closed: reason } });
@@ -728,14 +742,16 @@ export default async function plugin(bb: BbPluginApi) {
       .map((node) => ({ node, threadId: node.threadId! }));
   }
 
-  /** Archives a finished run's child threads, which retires their managed worktrees. */
+  /** Archives a finished run's remaining unarchived child threads, which retires their managed worktrees. */
   async function archiveChildren(run: Run): Promise<{ archived: number; failed: string[] }> {
     if (!FINISHED_RUN.includes(run.status)) throw new BoardError(`run ${run.id} is still running. Finish or cancel it first.`);
     let archived = 0;
     const failed: string[] = [];
-    for (const { threadId } of childThreads(run)) {
+    for (const { node, threadId } of childThreads(run)) {
+      if (node.data.archived) continue;
       try {
         await bb.sdk.threads.archive({ threadId });
+        board.updateNode(node.id, { data: { archived: true } });
         archived += 1;
       } catch (error) {
         failed.push(`${threadId}: ${message(error)}`);
@@ -746,6 +762,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   function archiveReport({ archived, failed }: { archived: number; failed: string[] }): string {
     const failures = failed.length ? `\nFailed:\n${failed.join("\n")}` : "";
+    if (!archived && !failed.length) return "All child threads are already archived.";
     return `Archived ${archived} child thread${archived === 1 ? "" : "s"}. bb retires their worktrees after its grace period.${failures}`;
   }
 
@@ -1279,7 +1296,13 @@ export default async function plugin(bb: BbPluginApi) {
         }
         await savePartial(run, intent);
       }
-      board.finishIntent(intent.id, { status: "stopped", summary: "", origin: "planner", error: `stopped by the planner: ${params.reason}` });
+      const stopped = board.finishIntent(intent.id, {
+        status: "stopped",
+        summary: "",
+        origin: "planner",
+        error: `stopped by the planner: ${params.reason}`,
+      });
+      await archiveChildThread(stopped);
       await pump(run.id);
       return `Intent #${intent.id} stopped.`;
     },
@@ -1412,7 +1435,8 @@ export default async function plugin(bb: BbPluginApi) {
       }
       const lessons = params.lessons?.length ? board.admitLessons(run.id, params.lessons) : [];
       const stopped = await stopLiveWork(run, `run finished as ${params.status}`);
-      board.updateRun(run.id, { status: params.status, summary: params.summary, finishedAt: Date.now() });
+      const finished = board.updateRun(run.id, { status: params.status, summary: params.summary, finishedAt: Date.now() });
+      await archiveChildren(finished);
       const lines = [`Run ${run.id} finished as ${params.status}.`];
       if (stopped) lines.push(`Stopped ${stopped} live thread${stopped === 1 ? "" : "s"}.`);
       if (lessons.length) {
@@ -1420,7 +1444,7 @@ export default async function plugin(bb: BbPluginApi) {
           `Lessons recorded: ${lessons.map((l) => `${l.id} (${l.status})`).join(", ")}. The user adopts lessons with \`bb blackboard lessons adopt <id>\`; later runs see only adopted lessons by default.`,
         );
       }
-      lines.push(`Now give the user the final report. Child threads and worktrees stay until the user asks you to clean them up (blackboard_cleanup).`);
+      lines.push(`Now give the user the final report. Child threads are archived automatically when they finish.`);
       return lines.join("\n");
     },
   });
@@ -1428,7 +1452,7 @@ export default async function plugin(bb: BbPluginApi) {
   tool({
     name: "blackboard_cleanup",
     description:
-      "Archive a finished run's worker and reviewer threads, which retires their worktrees. Use only when the user asks; the run must be finished first.",
+      "Archive any remaining unarchived worker and reviewer threads of a finished run, which retires their worktrees. Finished child threads are also archived automatically.",
     labels: ["Cleaning up the run", "Cleaned up the run"],
     parameters: z.object({}),
     async execute(_params, ctx) {
@@ -1874,12 +1898,15 @@ export default async function plugin(bb: BbPluginApi) {
         }
       }
       await savePartial(run, intent);
-      board.finishIntent(intent.id, {
+      const exhausted = board.finishIntent(intent.id, {
         status: "exhausted",
         summary: lastAssistantText ? oneLine(lastAssistantText, 1500) : "",
         origin: "blackboard",
         error: `the worker ended its turn without calling blackboard_finish_intent, after ${retries} reminder${retries === 1 ? "" : "s"}`,
       });
+      await archiveChildThread(exhausted);
+    } else if (!(LIVE_INTENT as readonly string[]).includes(intent.status)) {
+      await archiveChildThread(intent);
     }
     await pump(intent.runId);
   }
@@ -1888,7 +1915,10 @@ export default async function plugin(bb: BbPluginApi) {
     review: BoardNode,
     thread: { id: string; activeBackgroundAgentCount?: number },
   ): Promise<void> {
-    if (review.status !== "running") return;
+    if (review.status !== "running") {
+      await archiveChildThread(review);
+      return;
+    }
     const run = board.getRun(review.runId);
     const retries = Number(review.data.retries ?? 0);
     const backgroundRetries = Number(review.data.backgroundRetries ?? 0);
@@ -1919,7 +1949,8 @@ export default async function plugin(bb: BbPluginApi) {
         // Fall through and fail the review.
       }
     }
-    board.failReview(review.id, `the reviewer ended its turn without a verdict, after ${retries} reminder${retries === 1 ? "" : "s"}`);
+    const failed = board.failReview(review.id, `the reviewer ended its turn without a verdict, after ${retries} reminder${retries === 1 ? "" : "s"}`);
+    await archiveChildThread(failed);
     if (run?.status === "running") await notifyPlanner(run, `[Blackboard] Review #${review.id} ended without a verdict. Request another review.`);
   }
 
@@ -1969,12 +2000,13 @@ export default async function plugin(bb: BbPluginApi) {
         if (retried) return;
       }
       await savePartial(run, intent);
-      board.finishIntent(intent.id, {
+      const blocked = board.finishIntent(intent.id, {
         status: "blocked",
         summary: "",
         origin: "blackboard",
         error: `the worker thread failed: ${cause}`,
       });
+      await archiveChildThread(blocked);
       if (run.status === "running") {
         await notifyPlanner(
           run,
@@ -1982,6 +2014,10 @@ export default async function plugin(bb: BbPluginApi) {
         );
       }
       await pump(intent.runId);
+      return;
+    }
+    if (intent) {
+      await archiveChildThread(intent);
       return;
     }
     const review = board.reviewForThread(thread.id);
@@ -1998,13 +2034,18 @@ export default async function plugin(bb: BbPluginApi) {
         );
         if (retried) return;
       }
-      board.failReview(review.id, `the reviewer thread failed: ${cause}`);
+      const failed = board.failReview(review.id, `the reviewer thread failed: ${cause}`);
+      await archiveChildThread(failed);
       if (run?.status === "running") {
         await notifyPlanner(
           run,
           `[Blackboard] Review #${review.id} failed: ${oneLine(cause, 300)}. Request another review.`,
         );
       }
+      return;
+    }
+    if (review) {
+      await archiveChildThread(review);
     }
   });
 
@@ -2270,6 +2311,7 @@ export default async function plugin(bb: BbPluginApi) {
               // cannot dispatch more work or reopen it while workers stop.
               const run = board.updateRun(found.id, { status: "canceled", finishedAt: Date.now(), summary: "Canceled by the user." });
               let stopped = await stopLiveWork(run, "the user canceled the run");
+              await archiveChildren(run);
               // A queued message would wait until the planner's turn ends, so
               // stop the turn itself, unless the planner is the one canceling.
               const planner = run.plannerThreadId;

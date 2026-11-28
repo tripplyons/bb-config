@@ -93,10 +93,11 @@ fields above. `--skip-review` lets the planner complete without a reviewer.
 ## Steer a run as the user
 
 Talk to the planner thread directly, or use the CLI. The planner can add
-guidance, goals, and constraints, answer questions, and stop workers. After the
-run finishes, it archives the child threads with `blackboard_cleanup` when the
-user asks. It lists lessons with `blackboard_lessons`, and adopts or retires one
-with `fromUser: true` only on the user's request.
+guidance, goals, and constraints, answer questions, and stop workers. Finished
+worker and reviewer threads are archived automatically when they are done (and
+`blackboard_cleanup` archives any that remain). It lists lessons with
+`blackboard_lessons`, and adopts or retires one with `fromUser: true` only on
+the user's request.
 
 Each of these commands records the change and tells the planner:
 

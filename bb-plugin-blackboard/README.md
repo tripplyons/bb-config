@@ -99,9 +99,10 @@ tab reads the run that the thread belongs to and shows:
   newest facts
 
 In a worker or reviewer thread, the tab marks that thread's own intent or
-review. The tab is read-only. To change a run, talk to its planner thread. The
-planner archives the run's child threads with `blackboard_cleanup`, and lists,
-adopts, or retires lessons with `blackboard_lessons`, but only when you ask.
+review. The tab is read-only. To change a run, talk to its planner thread.
+Finished worker and reviewer threads are archived automatically once their
+turn ends (and `blackboard_cleanup` archives any that remain). The planner
+lists, adopts, or retires lessons with `blackboard_lessons`, only when you ask.
 
 The tab reads the board through the plugin's `board` RPC method. Each board
 write invalidates that read, so the tab updates while the run works.

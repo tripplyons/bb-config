@@ -377,9 +377,9 @@ describe("blackboard in a shared checkout", () => {
     expect(finished).toMatch(/finished as complete/);
     expect(finished).toMatch(/candidate/);
 
-    // Child threads stay until the user asks the planner to clean up.
-    expect(t.archived).toEqual([]);
-    expect(text(await t.call("blackboard_cleanup", {}, planner))).toMatch(/Archived 2 child threads/);
+    // Child threads are archived when the run finishes (and cleanup is a no-op once already archived).
+    expect(t.archived.sort()).toEqual(["thr_2", "thr_3"]);
+    expect(text(await t.call("blackboard_cleanup", {}, planner))).toMatch(/already archived/i);
     expect(t.archived.sort()).toEqual(["thr_2", "thr_3"]);
 
     // Candidate lessons stay hidden until the user adopts them.
@@ -703,8 +703,72 @@ describe("blackboard in a shared checkout", () => {
     expect(t.stops).toEqual(["thr_2", planner]);
     expect((await t.harness.behavior.runCli(["runs"], {})).stdout).not.toContain("r1 ");
     expect((await t.harness.behavior.runCli(["worktrees", "r1"], {})).stdout).toContain("thr_2");
-    expect((await t.harness.behavior.runCli(["cleanup", "r1"], {})).stdout).toMatch(/Archived 1 child thread/);
     expect(t.archived).toEqual(["thr_2"]);
+    expect((await t.harness.behavior.runCli(["cleanup", "r1"], {})).stdout).toMatch(/already archived/i);
+    expect(t.archived).toEqual(["thr_2"]);
+  });
+
+  it("archives worker and reviewer sub-threads once they are done being used", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call(
+      "blackboard_dispatch",
+      { intents: [{ summary: "Task A" }, { summary: "Task B" }, { summary: "Task C" }] },
+      planner,
+    );
+    const workerA = "thr_2";
+    const workerB = "thr_3";
+    const workerC = "thr_4";
+
+    // A waiting worker going idle while waiting for an answer must NOT be archived.
+    const asked = text(await t.call("blackboard_ask_user", { question: "Which mode?" }, workerA));
+    await t.idle(workerA, "Waiting for answer.");
+    expect(t.archived).toEqual([]);
+
+    // After answer + finish_intent, archiving waits until the worker's turn ends (thread.idle).
+    await t.call("blackboard_answer", { questionId: Number(/#(\d+)/.exec(asked)![1]), answer: "fast" }, planner);
+    await t.call("blackboard_record_fact", { facts: [observed("Task A done")] }, workerA);
+    await t.call("blackboard_finish_intent", { status: "done", summary: "A done" }, workerA);
+    expect(t.archived).toEqual([]);
+    await t.idle(workerA, "Done.");
+    expect(t.archived).toEqual([workerA]);
+    // Idempotent: another idle does not double-archive.
+    await t.idle(workerA, "Done.");
+    expect(t.archived).toEqual([workerA]);
+
+    // Stopping a worker archives it immediately.
+    const bId = intentId(text(await t.call("blackboard_overview", {}, planner)), "Task B");
+    await t.call("blackboard_stop_intent", { intentId: bId, reason: "no longer needed" }, planner);
+    expect(t.archived).toEqual([workerA, workerB]);
+
+    // Transient failure retries without archiving; second failure blocks and archives.
+    await t.fail(workerC, "ECONNRESET");
+    expect(t.archived).toEqual([workerA, workerB]);
+    await t.fail(workerC, "ECONNRESET");
+    expect(t.archived).toEqual([workerA, workerB, workerC]);
+
+    // Reviewer is archived once its review is submitted and its turn ends.
+    const aId = intentId(text(await t.call("blackboard_overview", {}, planner)), "Task A");
+    await t.call("blackboard_request_review", {}, planner);
+    const reviewer = "thr_5";
+    await t.call("blackboard_begin", {}, reviewer);
+    await t.call(
+      "blackboard_submit_review",
+      {
+        status: "complete",
+        feedback: "Looks good.",
+        checks: [{ verdict: "pass", kind: "content", evidence: "ok", sources: [aId] }],
+      },
+      reviewer,
+    );
+    expect(t.archived).toEqual([workerA, workerB, workerC]);
+    await t.idle(reviewer, "Submitted.");
+    expect(t.archived).toEqual([workerA, workerB, workerC, reviewer]);
+
+    // Planner thread is never archived.
+    await t.idle(planner, "Reporting to user.");
+    expect(t.archived).not.toContain(planner);
   });
 
   it("keeps a canceled run canceled while its planner is still mid-turn", async () => {
