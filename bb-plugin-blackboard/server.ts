@@ -700,6 +700,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function stopLiveWork(run: Run, reason: string): Promise<number> {
+    cancelPendingRetriesForRun(run.id);
     let stopped = 0;
     for (const intent of board.listNodes(run.id, "intent", { statuses: [...LIVE_INTENT, "unmerged"] })) {
       if (intent.status === "queued") {
@@ -1288,6 +1289,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (!([...LIVE_INTENT, "unmerged"] as string[]).includes(intent.status)) {
         throw new BoardError(`intent #${intent.id} already finished as ${intent.status}`);
       }
+      cancelPendingRetry(intent.id);
       if (intent.threadId && intent.status !== "unmerged") {
         try {
           await bb.sdk.threads.stop({ threadId: intent.threadId });
@@ -1627,6 +1629,7 @@ export default async function plugin(bb: BbPluginApi) {
     }),
     async execute(params, ctx) {
       const { run, intent } = await requireWorker(ctx.threadId);
+      cancelPendingRetry(intent.id);
       const yielded = board.children(intent.id).filter((e) => e.rel === "yields").length;
       if (params.status === "done" && yielded === 0) {
         throw new BoardError("record at least one fact before you finish as done. A precise negative result counts: record it with negative: true.");
@@ -1718,6 +1721,7 @@ export default async function plugin(bb: BbPluginApi) {
     async execute(params, ctx) {
       const role = await requireMember(ctx.threadId);
       if (role.role !== "reviewer") throw new BoardError("only the reviewer can submit a review");
+      cancelPendingRetry(role.review.id);
       const node = board.requireNode(role.review.id);
       if (!node.data.begun && board.requireRun(role.run.id).settings.workspace === "worktree") {
         throw new BoardError("call blackboard_begin first, and judge the result in your worktree.");
@@ -1736,13 +1740,64 @@ export default async function plugin(bb: BbPluginApi) {
 
   const RETRY_LIMIT = 3;
   const BG_RETRY_LIMIT = 10;
-  const TRANSIENT_ERROR_RETRY_LIMIT = 1;
+  const TRANSIENT_RETRY_DELAYS_MS = [60_000] as const;
+  const NETWORK_RETRY_DELAYS_MS = [60_000, 300_000, 600_000] as const;
   const TRANSIENT_ERROR_CATEGORIES = new Set(["overloaded", "connection-failed", "stream-disconnected", "internal"]);
+  const NETWORK_ERROR_CATEGORIES = new Set(["connection-failed", "stream-disconnected"]);
+  const GENERIC_ERROR_PATTERN =
+    /^(provider error|unknown error|turn failed|error|failed|request failed|api error|internal error|an error occurred|something went wrong)\.?$/i;
+  const NETWORK_ERROR_PATTERN =
+    /\b(enotfound|eai_again|econnreset|econnrefused|etimedout|epipe|enetunreach|ehostunreach|socket hang up|connection reset|connection closed|connection failed|stream disconnected|fetch failed)\b|\bcan'?t reach the api server\b/i;
   const TRANSIENT_ERROR_PATTERN =
-    /\b(econnreset|econnrefused|etimedout|epipe|eai_again|enotfound|socket hang up|connection reset|connection closed|connection failed|stream disconnected|fetch failed|overloaded|service unavailable|bad gateway|gateway timeout|internal server error|5xx|(?:http(?:\/[\d.]+)?|status(?:[_\s]?code)?|code|error|returned|with)\s*[:=]?\s*5\d{2}|50[234]|529)\b|^\s*5\d{2}\b/i;
+    /\b(econnreset|econnrefused|etimedout|epipe|eai_again|enotfound|enetunreach|ehostunreach|socket hang up|connection reset|connection closed|connection failed|stream disconnected|fetch failed|overloaded|service unavailable|bad gateway|gateway timeout|internal server error|5xx|(?:http(?:\/[\d.]+)?|status(?:[_\s]?code)?|code|error|returned|with)\s*[:=]?\s*5\d{2}|50[234]|529)\b|^\s*5\d{2}\b|\bcan'?t reach the api server\b/i;
+
+  function isGenericError(text: string | null | undefined): boolean {
+    const trimmed = text?.trim() ?? "";
+    return !trimmed || GENERIC_ERROR_PATTERN.test(trimmed);
+  }
+
+  function isNetworkError(text: string): boolean {
+    return NETWORK_ERROR_PATTERN.test(text);
+  }
 
   function isTransientError(text: string): boolean {
     return TRANSIENT_ERROR_PATTERN.test(text);
+  }
+
+  function joinError(primary: string, detail: string): string {
+    const a = primary.trim();
+    const b = detail.trim();
+    if (!a) return b;
+    if (!b) return a;
+    if (a.toLowerCase().includes(b.toLowerCase())) return a;
+    if (b.toLowerCase().includes(a.toLowerCase())) return b;
+    if (/^unknown error\.?$/i.test(a)) return b;
+    return `${a}: ${b}`;
+  }
+
+  interface PendingRetry {
+    runId: string;
+    threadId: string;
+    timer: ReturnType<typeof setTimeout>;
+  }
+
+  const pendingRetries = new Map<number, PendingRetry>();
+
+  function cancelPendingRetry(nodeId: number): void {
+    const pending = pendingRetries.get(nodeId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingRetries.delete(nodeId);
+    const node = board.getNode(nodeId);
+    if (node && node.data.nextRetryAt) {
+      board.updateNode(nodeId, { data: { nextRetryAt: null } });
+    }
+  }
+
+  function cancelPendingRetriesForRun(runId: string): void {
+    for (const [nodeId, pending] of pendingRetries) {
+      if (pending.runId === runId) cancelPendingRetry(nodeId);
+    }
   }
 
   async function hasActiveBackgroundJob(thread: { id: string; activeBackgroundAgentCount?: number }): Promise<boolean> {
@@ -1772,56 +1827,126 @@ export default async function plugin(bb: BbPluginApi) {
   async function readFailureCause(
     thread: { id: string; runtime?: { displayStatus?: string } },
     eventError: string | null | undefined,
-  ): Promise<{ cause: string; transient: boolean }> {
-    let eventCause = "";
+  ): Promise<{ cause: string; transient: boolean; network: boolean }> {
+    const texts: string[] = [];
+    const addText = (value: unknown) => {
+      if (typeof value === "string" && value.trim()) texts.push(value.trim());
+    };
+    const trimmedEventError = eventError?.trim() ?? "";
+    addText(trimmedEventError);
+
+    let terminalSpecific = "";
+    let retrySpecific = "";
+    let genericEventCause = "";
     let structuredTransient = false;
+    let structuredNetwork = false;
+    let explicitPermanent = false;
+    let seenFailedTurn = false;
+
+    const recordEventText = (msg: string, detail: string, isRetry: boolean) => {
+      let picked = "";
+      if (!isGenericError(msg) && !isGenericError(detail)) {
+        picked = joinError(msg, detail);
+      } else if (!isGenericError(detail)) {
+        picked = msg && !/^unknown error\.?$/i.test(msg) ? joinError(msg, detail) : detail;
+      } else if (!isGenericError(msg)) {
+        picked = msg;
+      } else {
+        picked = msg || detail;
+      }
+      if (!picked) return;
+      if (!isGenericError(picked)) {
+        if (!isRetry && !terminalSpecific) terminalSpecific = picked;
+        else if (isRetry && !retrySpecific) retrySpecific = picked;
+      } else if (!genericEventCause) {
+        genericEventCause = picked;
+      }
+    };
+
     try {
       const rows = await bb.sdk.threads.events.list({
         threadId: thread.id,
         types: ["provider/error", "system/error", "turn/completed"],
         order: "desc",
-        limit: "5",
+        limit: "10",
       });
       for (const row of rows) {
-        if (row.type === "provider/error") {
+        if (row.type === "turn/completed") {
+          const data = row.data as { status?: unknown; error?: unknown };
+          if (data.status !== "failed") break;
+          if (seenFailedTurn) break;
+          seenFailedTurn = true;
+          let errMsg = "";
+          let errDetail = "";
+          if (typeof data.error === "string") {
+            errMsg = data.error.trim();
+          } else if (data.error && typeof data.error === "object") {
+            const errObj = data.error as { message?: unknown; detail?: unknown };
+            errMsg = typeof errObj.message === "string" ? errObj.message.trim() : "";
+            errDetail = typeof errObj.detail === "string" ? errObj.detail.trim() : "";
+          }
+          addText(errMsg);
+          addText(errDetail);
+          recordEventText(errMsg, errDetail, false);
+        } else if (row.type === "provider/error") {
           const data = row.data as {
             message?: unknown;
+            detail?: unknown;
+            willRetry?: unknown;
             errorInfo?: { category?: unknown; httpStatusCode?: unknown };
           };
-          if (!eventCause && typeof data.message === "string" && data.message.trim()) {
-            eventCause = data.message.trim();
-          }
+          const isRetry = data.willRetry === true;
+          if (isRetry && explicitPermanent) continue;
+          const msg = typeof data.message === "string" ? data.message.trim() : "";
+          const detail = typeof data.detail === "string" ? data.detail.trim() : "";
+          addText(msg);
+          addText(detail);
+          recordEventText(msg, detail, isRetry);
           const category = typeof data.errorInfo?.category === "string" ? data.errorInfo.category : "";
           const code = typeof data.errorInfo?.httpStatusCode === "number" ? data.errorInfo.httpStatusCode : null;
+          if (NETWORK_ERROR_CATEGORIES.has(category)) structuredNetwork = true;
           if (TRANSIENT_ERROR_CATEGORIES.has(category) || (code !== null && code >= 500 && code < 600)) {
             structuredTransient = true;
+          } else if (!isRetry && category && category !== "unknown") {
+            explicitPermanent = true;
           }
         } else if (row.type === "system/error") {
           const data = row.data as { message?: unknown; detail?: unknown };
-          if (!eventCause && typeof data.message === "string" && data.message.trim()) {
-            eventCause = data.message.trim();
-          } else if (!eventCause && typeof data.detail === "string" && data.detail.trim()) {
-            eventCause = data.detail.trim();
-          }
-        } else if (row.type === "turn/completed") {
-          const data = row.data as { status?: unknown; error?: { message?: unknown } };
-          if (!eventCause && data.status === "failed" && typeof data.error?.message === "string" && data.error.message.trim()) {
-            eventCause = data.error.message.trim();
-          }
+          const msg = typeof data.message === "string" ? data.message.trim() : "";
+          const detail = typeof data.detail === "string" ? data.detail.trim() : "";
+          addText(msg);
+          addText(detail);
+          recordEventText(msg, detail, false);
         }
       }
     } catch {
       // Ignore event-read errors and fall back to output/status.
     }
-    let cause = eventError?.trim() || eventCause;
-    if (!cause) {
+
+    let outputSpecific = "";
+    if (isGenericError(trimmedEventError) && !terminalSpecific) {
       try {
         const output = await bb.sdk.threads.output({ threadId: thread.id });
-        if (output.output?.trim()) cause = oneLine(output.output, 300);
+        const trimmed = output.output?.trim() ? oneLine(output.output, 300) : "";
+        if (trimmed) {
+          addText(trimmed);
+          if (!isGenericError(trimmed)) outputSpecific = trimmed;
+        }
       } catch {
         // Ignore output-read errors.
       }
     }
+
+    const eventSpecific = terminalSpecific || outputSpecific || retrySpecific;
+    let cause = "";
+    if (!isGenericError(trimmedEventError)) {
+      cause = eventSpecific ? joinError(trimmedEventError, eventSpecific) : trimmedEventError;
+    } else if (eventSpecific) {
+      cause = trimmedEventError ? joinError(trimmedEventError, eventSpecific) : eventSpecific;
+    } else {
+      cause = trimmedEventError || genericEventCause;
+    }
+
     if (!cause) {
       try {
         const current = await bb.sdk.threads.get({ threadId: thread.id });
@@ -1835,7 +1960,10 @@ export default async function plugin(bb: BbPluginApi) {
       cause = `thread status: ${thread.runtime.displayStatus}`;
     }
     if (!cause) cause = "unknown error";
-    return { cause, transient: structuredTransient || isTransientError(cause) };
+
+    const network = structuredNetwork || texts.some(isNetworkError);
+    const transient = structuredTransient || network || texts.some(isTransientError);
+    return { cause, transient, network };
   }
 
   async function retryFailedThread(threadId: string, cause: string, fallbackPrompt: string): Promise<boolean> {
@@ -1861,11 +1989,97 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  async function failWorkerIntent(run: Run, intent: BoardNode, cause: string): Promise<void> {
+    cancelPendingRetry(intent.id);
+    await savePartial(run, intent);
+    const blocked = board.finishIntent(intent.id, {
+      status: "blocked",
+      summary: "",
+      origin: "blackboard",
+      error: `the worker thread failed: ${cause}`,
+    });
+    await archiveChildThread(blocked);
+    const latestRun = board.getRun(run.id) ?? run;
+    if (latestRun.status === "running") {
+      await notifyPlanner(
+        latestRun,
+        `[Blackboard] Worker for intent #${intent.id} (${oneLine(intent.summary, 120)}) failed: ${oneLine(cause, 300)}`,
+      );
+    }
+    await pump(intent.runId);
+  }
+
+  async function failReviewerNode(run: Run | null, review: BoardNode, cause: string): Promise<void> {
+    cancelPendingRetry(review.id);
+    const failed = board.failReview(review.id, `the reviewer thread failed: ${cause}`);
+    await archiveChildThread(failed);
+    const latestRun = run ? (board.getRun(run.id) ?? run) : null;
+    if (latestRun?.status === "running") {
+      await notifyPlanner(
+        latestRun,
+        `[Blackboard] Review #${review.id} failed: ${oneLine(cause, 300)}. Request another review.`,
+      );
+    }
+  }
+
+  function scheduleTransientRetry(spec: {
+    role: "worker" | "reviewer";
+    run: Run;
+    node: BoardNode;
+    threadId: string;
+    cause: string;
+    delayMs: number;
+    attempt: number;
+    maxAttempts: number;
+    fallbackPrompt: string;
+  }): void {
+    cancelPendingRetry(spec.node.id);
+    board.updateNode(spec.node.id, {
+      data: {
+        errorRetries: spec.attempt,
+        nextRetryAt: Date.now() + spec.delayMs,
+        lastError: spec.cause,
+      },
+    });
+    bb.log.info(
+      `run ${spec.run.id}: ${spec.role} #${spec.node.id} (${spec.threadId}) failed with transient error; retrying in ${Math.round(spec.delayMs / 1000)}s (attempt ${spec.attempt}/${spec.maxAttempts}): ${oneLine(spec.cause, 200)}`,
+    );
+    const timer = setTimeout(() => {
+      pendingRetries.delete(spec.node.id);
+      void (async () => {
+        const freshRun = board.getRun(spec.run.id);
+        const freshNode = board.getNode(spec.node.id);
+        if (!freshRun || freshRun.status !== "running" || !freshNode || !freshNode.threadId) return;
+        const stillLive =
+          spec.role === "worker"
+            ? (LIVE_INTENT as readonly string[]).includes(freshNode.status)
+            : freshNode.status === "running";
+        if (!stillLive) return;
+        board.updateNode(freshNode.id, { data: { nextRetryAt: null } });
+        const retried = await retryFailedThread(freshNode.threadId, spec.cause, spec.fallbackPrompt);
+        if (retried) return;
+        const afterRun = board.getRun(spec.run.id);
+        const afterNode = board.getNode(spec.node.id);
+        if (!afterRun || !afterNode) return;
+        if (spec.role === "worker") {
+          if ((LIVE_INTENT as readonly string[]).includes(afterNode.status)) {
+            await failWorkerIntent(afterRun, afterNode, spec.cause);
+          }
+        } else if (afterNode.status === "running") {
+          await failReviewerNode(afterRun, afterNode, spec.cause);
+        }
+      })();
+    }, spec.delayMs);
+    timer.unref?.();
+    pendingRetries.set(spec.node.id, { runId: spec.run.id, threadId: spec.threadId, timer });
+  }
+
   async function onWorkerIdle(
     intent: BoardNode,
     thread: { id: string; activeBackgroundAgentCount?: number },
     lastAssistantText: string | undefined,
   ): Promise<void> {
+    cancelPendingRetry(intent.id);
     if (intent.status === "running") {
       const run = board.requireRun(intent.runId);
       const retries = Number(intent.data.retries ?? 0);
@@ -1915,6 +2129,7 @@ export default async function plugin(bb: BbPluginApi) {
     review: BoardNode,
     thread: { id: string; activeBackgroundAgentCount?: number },
   ): Promise<void> {
+    cancelPendingRetry(review.id);
     if (review.status !== "running") {
       await archiveChildThread(review);
       return;
@@ -1975,6 +2190,13 @@ export default async function plugin(bb: BbPluginApi) {
     await notifyPlanner(run, `[Blackboard] Run ${run.id}: ${text} If you are waiting for the user, say so in one sentence and end your turn.`);
   }
 
+  bb.events.on("thread.active", async ({ thread }) => {
+    const intent = board.intentForThread(thread.id);
+    if (intent) cancelPendingRetry(intent.id);
+    const review = board.reviewForThread(thread.id);
+    if (review) cancelPendingRetry(review.id);
+  });
+
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
     const intent = board.intentForThread(thread.id);
     if (intent) return onWorkerIdle(intent, thread, lastAssistantText ?? undefined);
@@ -1987,64 +2209,69 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.failed", async ({ thread, error }) => {
     const intent = board.intentForThread(thread.id);
     if (intent && (LIVE_INTENT as readonly string[]).includes(intent.status)) {
-      const run = board.requireRun(intent.runId);
-      const { cause, transient } = await readFailureCause(thread, error);
-      const errorRetries = Number(intent.data.errorRetries ?? 0);
-      if (transient && errorRetries < TRANSIENT_ERROR_RETRY_LIMIT && run.status === "running") {
-        board.updateNode(intent.id, { data: { errorRetries: errorRetries + 1 } });
-        const retried = await retryFailedThread(
-          thread.id,
-          cause,
-          `[Blackboard] Your turn failed with a transient error (${oneLine(cause, 200)}). Continue from where you are, record what you found, and call blackboard_finish_intent.`,
-        );
-        if (retried) return;
+      const { cause, transient, network } = await readFailureCause(thread, error);
+      const freshIntent = board.getNode(intent.id) ?? intent;
+      const run = board.requireRun(freshIntent.runId);
+      if (!(LIVE_INTENT as readonly string[]).includes(freshIntent.status)) {
+        cancelPendingRetry(freshIntent.id);
+        await archiveChildThread(freshIntent);
+        return;
       }
-      await savePartial(run, intent);
-      const blocked = board.finishIntent(intent.id, {
-        status: "blocked",
-        summary: "",
-        origin: "blackboard",
-        error: `the worker thread failed: ${cause}`,
-      });
-      await archiveChildThread(blocked);
-      if (run.status === "running") {
-        await notifyPlanner(
+      const errorRetries = Number(freshIntent.data.errorRetries ?? 0);
+      const delays = network ? NETWORK_RETRY_DELAYS_MS : TRANSIENT_RETRY_DELAYS_MS;
+      if (transient && errorRetries < delays.length && run.status === "running") {
+        scheduleTransientRetry({
+          role: "worker",
           run,
-          `[Blackboard] Worker for intent #${intent.id} (${oneLine(intent.summary, 120)}) failed: ${oneLine(cause, 300)}`,
-        );
+          node: freshIntent,
+          threadId: thread.id,
+          cause,
+          delayMs: delays[errorRetries]!,
+          attempt: errorRetries + 1,
+          maxAttempts: delays.length,
+          fallbackPrompt: `[Blackboard] Your turn failed with a transient error (${oneLine(cause, 200)}). Continue from where you are, record what you found, and call blackboard_finish_intent.`,
+        });
+        return;
       }
-      await pump(intent.runId);
+      await failWorkerIntent(run, freshIntent, cause);
       return;
     }
     if (intent) {
+      cancelPendingRetry(intent.id);
       await archiveChildThread(intent);
       return;
     }
     const review = board.reviewForThread(thread.id);
     if (review?.status === "running") {
-      const run = board.getRun(review.runId);
-      const { cause, transient } = await readFailureCause(thread, error);
-      const errorRetries = Number(review.data.errorRetries ?? 0);
-      if (transient && errorRetries < TRANSIENT_ERROR_RETRY_LIMIT && run?.status === "running") {
-        board.updateNode(review.id, { data: { errorRetries: errorRetries + 1 } });
-        const retried = await retryFailedThread(
-          thread.id,
-          cause,
-          `[Blackboard] Your review turn failed with a transient error (${oneLine(cause, 200)}). Continue judging and call blackboard_submit_review.`,
-        );
-        if (retried) return;
+      const { cause, transient, network } = await readFailureCause(thread, error);
+      const freshReview = board.getNode(review.id) ?? review;
+      const run = board.getRun(freshReview.runId);
+      if (freshReview.status !== "running") {
+        cancelPendingRetry(freshReview.id);
+        await archiveChildThread(freshReview);
+        return;
       }
-      const failed = board.failReview(review.id, `the reviewer thread failed: ${cause}`);
-      await archiveChildThread(failed);
-      if (run?.status === "running") {
-        await notifyPlanner(
+      const errorRetries = Number(freshReview.data.errorRetries ?? 0);
+      const delays = network ? NETWORK_RETRY_DELAYS_MS : TRANSIENT_RETRY_DELAYS_MS;
+      if (transient && errorRetries < delays.length && run?.status === "running") {
+        scheduleTransientRetry({
+          role: "reviewer",
           run,
-          `[Blackboard] Review #${review.id} failed: ${oneLine(cause, 300)}. Request another review.`,
-        );
+          node: freshReview,
+          threadId: thread.id,
+          cause,
+          delayMs: delays[errorRetries]!,
+          attempt: errorRetries + 1,
+          maxAttempts: delays.length,
+          fallbackPrompt: `[Blackboard] Your review turn failed with a transient error (${oneLine(cause, 200)}). Continue judging and call blackboard_submit_review.`,
+        });
+        return;
       }
+      await failReviewerNode(run, freshReview, cause);
       return;
     }
     if (review) {
+      cancelPendingRetry(review.id);
       await archiveChildThread(review);
     }
   });
@@ -2052,12 +2279,16 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.deleted", async ({ thread }) => {
     const intent = board.intentForThread(thread.id);
     if (intent && (LIVE_INTENT as readonly string[]).includes(intent.status)) {
+      cancelPendingRetry(intent.id);
       board.finishIntent(intent.id, { status: "stopped", summary: "", origin: "blackboard", error: "the worker thread was deleted" });
       await pump(intent.runId);
       return;
     }
     const review = board.reviewForThread(thread.id);
-    if (review?.status === "running") board.failReview(review.id, "the reviewer thread was deleted");
+    if (review?.status === "running") {
+      cancelPendingRetry(review.id);
+      board.failReview(review.id, "the reviewer thread was deleted");
+    }
   });
 
   // ------------------------------------------------------------ CLI

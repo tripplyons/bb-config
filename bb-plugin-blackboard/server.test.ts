@@ -528,61 +528,217 @@ describe("blackboard in a shared checkout", () => {
     }
   });
 
-  it("reads real failure causes, retries transient errors once, and notifies the planner on worker and reviewer failures", async () => {
-    const t = await setup();
-    const planner = await startRun(t);
-    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
-    await t.call("blackboard_dispatch", { intents: [{ summary: "Worker A" }] }, planner);
+  it("reads real failure causes, retries transient errors with backoff, and notifies the planner on worker and reviewer failures", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Worker A" }] }, planner);
 
-    // Worker fails with undefined error, real cause is transient ECONNRESET in provider/error.
-    t.threadEvents.set("thr_2", [
-      { type: "provider/error", data: { message: "read ECONNRESET", errorInfo: { category: "connection-failed", httpStatusCode: null } } },
-    ]);
-    await t.fail("thr_2", undefined);
-    expect(t.retries).toHaveLength(1);
-    expect(t.retries[0]).toMatchObject({ threadId: "thr_2" });
-    // Still running after the automatic transient retry; planner not notified of failure yet.
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
-    expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(0);
+      // Worker fails with undefined error, real cause is transient network ECONNRESET in provider/error.
+      t.threadEvents.set("thr_2", [
+        { type: "provider/error", data: { message: "read ECONNRESET", errorInfo: { category: "connection-failed", httpStatusCode: null } } },
+      ]);
+      // 3 delayed retries for network errors: 60s, 5m, 10m.
+      const networkDelays = [60_000, 300_000, 600_000];
+      for (let i = 0; i < networkDelays.length; i += 1) {
+        await t.fail("thr_2", undefined);
+        expect(t.retries).toHaveLength(i);
+        expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
+        expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(networkDelays[i]! - 1);
+        expect(t.retries).toHaveLength(i);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(t.retries).toHaveLength(i + 1);
+        expect(t.retries[i]).toMatchObject({ threadId: "thr_2" });
+        expect(t.retries[i]!.reason).toContain("read ECONNRESET");
+      }
 
-    // Second failure is not retried again: marks blocked with real cause and notifies planner.
-    await t.fail("thr_2", undefined);
-    expect(t.retries).toHaveLength(1);
-    const overviewAfterWorker = text(await t.call("blackboard_overview", {}, planner));
-    expect(overviewAfterWorker).toMatch(/\[blocked/);
-    expect(overviewAfterWorker).toContain("read ECONNRESET");
-    expect(overviewAfterWorker).not.toContain("unknown error");
-    const workerNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
-    expect(workerNotice?.mode).toBe("steer-if-active");
-    expect(workerNotice?.input[0]!.text).toContain("read ECONNRESET");
+      // Fourth failure exhausts network retries: marks blocked with real cause and notifies planner.
+      await t.fail("thr_2", undefined);
+      expect(t.retries).toHaveLength(3);
+      const overviewAfterWorker = text(await t.call("blackboard_overview", {}, planner));
+      expect(overviewAfterWorker).toMatch(/\[blocked/);
+      expect(overviewAfterWorker).toContain("read ECONNRESET");
+      expect(overviewAfterWorker).not.toContain("unknown error");
+      const workerNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+      expect(workerNotice?.mode).toBe("steer-if-active");
+      expect(workerNotice?.input[0]!.text).toContain("read ECONNRESET");
 
-    // Non-transient failure with undefined error falls back to thread output.
-    await t.call("blackboard_dispatch", { intents: [{ summary: "Worker B" }] }, planner);
-    t.threadOutputs.set("thr_3", "Fatal syntax error in config");
-    await t.fail("thr_3", null);
-    expect(t.retries).toHaveLength(1);
-    const overviewAfterB = text(await t.call("blackboard_overview", {}, planner));
-    expect(overviewAfterB).toContain("Fatal syntax error in config");
+      // Non-transient failure with undefined error falls back to thread output and is not retried.
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Worker B" }] }, planner);
+      t.threadOutputs.set("thr_3", "Fatal syntax error in config");
+      await t.fail("thr_3", null);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(t.retries).toHaveLength(3);
+      const overviewAfterB = text(await t.call("blackboard_overview", {}, planner));
+      expect(overviewAfterB).toContain("Fatal syntax error in config");
 
-    // Reviewer dies on transient 503 with undefined error: retries once, fails + notifies planner on second.
-    await t.call("blackboard_request_review", {}, planner);
-    const reviewer = "thr_4";
-    t.threadEvents.set(reviewer, [
-      { type: "provider/error", data: { message: "HTTP 503 Service Unavailable", errorInfo: { category: "overloaded", httpStatusCode: 503 } } },
-    ]);
-    await t.fail(reviewer, undefined);
-    expect(t.retries).toHaveLength(2);
-    expect(t.retries[1]).toMatchObject({ threadId: reviewer });
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Review of cycle 1/);
+      // Reviewer dies on transient non-network 503 with undefined error: retries once after 60s, fails + notifies planner on second.
+      await t.call("blackboard_request_review", {}, planner);
+      const reviewer = "thr_4";
+      t.threadEvents.set(reviewer, [
+        { type: "provider/error", data: { message: "HTTP 503 Service Unavailable", errorInfo: { category: "overloaded", httpStatusCode: 503 } } },
+      ]);
+      await t.fail(reviewer, undefined);
+      expect(t.retries).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.retries).toHaveLength(4);
+      expect(t.retries[3]).toMatchObject({ threadId: reviewer });
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Review of cycle 1/);
 
-    await t.fail(reviewer, undefined);
-    expect(t.retries).toHaveLength(2);
-    const overviewAfterReview = text(await t.call("blackboard_overview", {}, planner));
-    expect(overviewAfterReview).toMatch(/\[failed\].*Review of cycle 1/);
-    expect(overviewAfterReview).toContain("HTTP 503 Service Unavailable");
-    const reviewNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
-    expect(reviewNotice?.mode).toBe("steer-if-active");
-    expect(reviewNotice?.input[0]!.text).toContain("HTTP 503 Service Unavailable");
+      await t.fail(reviewer, undefined);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(t.retries).toHaveLength(4);
+      const overviewAfterReview = text(await t.call("blackboard_overview", {}, planner));
+      expect(overviewAfterReview).toMatch(/\[failed\].*Review of cycle 1/);
+      expect(overviewAfterReview).toContain("HTTP 503 Service Unavailable");
+      const reviewNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+      expect(reviewNotice?.mode).toBe("steer-if-active");
+      expect(reviewNotice?.input[0]!.text).toContain("HTTP 503 Service Unavailable");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("extracts ENOTFOUND behind generic Provider error, schedules delayed network retries, and does not retry permanent auth errors", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Network worker" }] }, planner);
+
+      const enotfound = "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)";
+      // Exact event sequence observed on run r7 intent #133:
+      // turn/completed (no error), terminal provider/error with generic message + ENOTFOUND detail,
+      // and earlier willRetry provider/error with category "unknown".
+      t.threadEvents.set("thr_2", [
+        { type: "turn/completed", data: { status: "failed" } },
+        { type: "provider/error", data: { message: "Provider error", detail: enotfound } },
+        {
+          type: "provider/error",
+          data: {
+            message: "Provider error",
+            detail: "Claude Code API retry 10/10 after 36795ms: unknown",
+            willRetry: true,
+            errorInfo: { category: "unknown", providerCode: "unknown", httpStatusCode: null },
+          },
+        },
+      ]);
+
+      await t.fail("thr_2", "Provider error");
+      // Scheduled with delay, not immediate.
+      expect(t.retries).toHaveLength(0);
+      expect(t.archived).toEqual([]);
+      expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(0);
+
+      // Fires at 60s with ENOTFOUND in the retry reason.
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.retries).toHaveLength(1);
+      expect(t.retries[0]).toMatchObject({ threadId: "thr_2" });
+      expect(t.retries[0]!.reason).toContain("ENOTFOUND");
+
+      // Second failure waits 5 minutes; third waits 10 minutes.
+      await t.fail("thr_2", "Provider error");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.retries).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(240_000);
+      expect(t.retries).toHaveLength(2);
+
+      await t.fail("thr_2", "Provider error");
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(t.retries).toHaveLength(3);
+
+      // Fourth failure gives up, records ENOTFOUND in the intent error and planner notification.
+      await t.fail("thr_2", "Provider error");
+      const overview = text(await t.call("blackboard_overview", {}, planner));
+      expect(overview).toMatch(/\[blocked/);
+      expect(overview).toContain("ENOTFOUND");
+      const workerId = intentId(overview, "Network worker");
+      const workerNode = text(await t.call("blackboard_node", { id: workerId }, planner));
+      expect(workerNode).toContain("ENOTFOUND");
+      const plannerNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+      expect(plannerNotice?.input[0]!.text).toContain("ENOTFOUND");
+
+      // Permanent auth error behind generic "Provider error" must NOT be retried even if an earlier willRetry event existed.
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Auth worker" }] }, planner);
+      t.threadEvents.set("thr_3", [
+        {
+          type: "provider/error",
+          data: {
+            message: "Provider error",
+            detail: "401 Unauthorized: invalid x-api-key",
+            errorInfo: { category: "unauthorized", providerCode: "authentication_error", httpStatusCode: 401 },
+          },
+        },
+        {
+          type: "provider/error",
+          data: {
+            message: "Provider error",
+            detail: "Claude Code API retry 1/10: overloaded",
+            willRetry: true,
+            errorInfo: { category: "overloaded", httpStatusCode: 529 },
+          },
+        },
+      ]);
+      await t.fail("thr_3", "Provider error");
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      expect(t.retries).toHaveLength(3);
+      const authOverview = text(await t.call("blackboard_overview", {}, planner));
+      expect(authOverview).toContain("401 Unauthorized: invalid x-api-key");
+      expect(t.archived).toContain("thr_3");
+      const authNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+      expect(authNotice?.input[0]!.text).toContain("401 Unauthorized: invalid x-api-key");
+
+      // Reviewer path: turn/completed holding ENOTFOUND behind generic "Provider error" retries with delay and reports ENOTFOUND if exhausted.
+      await t.call("blackboard_request_review", {}, planner);
+      const reviewer = "thr_4";
+      t.threadEvents.set(reviewer, [
+        { type: "turn/completed", data: { status: "failed", error: { message: enotfound } } },
+      ]);
+      for (const delay of [60_000, 300_000, 600_000]) {
+        await t.fail(reviewer, "Provider error");
+        await vi.advanceTimersByTimeAsync(delay);
+      }
+      expect(t.retries).toHaveLength(6);
+      expect(t.retries[3]!.reason).toContain("ENOTFOUND");
+      await t.fail(reviewer, "Provider error");
+      const reviewOverview = text(await t.call("blackboard_overview", {}, planner));
+      expect(reviewOverview).toMatch(/\[failed\].*Review of cycle 1/);
+      expect(reviewOverview).toContain("ENOTFOUND");
+      const reviewNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+      expect(reviewNotice?.input[0]!.text).toContain("ENOTFOUND");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reads ENOTFOUND from thread output when events are generic, and cancels pending retries when the run stops", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Output fallback worker" }] }, planner);
+
+      t.threadEvents.set("thr_2", [
+        { type: "provider/error", data: { message: "Provider error", errorInfo: { category: "unknown", httpStatusCode: null } } },
+      ]);
+      t.threadOutputs.set("thr_2", "API Error: Can't reach the API server (ENOTFOUND)");
+
+      await t.fail("thr_2", "Provider error");
+      expect(t.retries).toHaveLength(0);
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
+
+      // Cancel the run before the 60s retry timer fires; the pending retry must be canceled.
+      await t.harness.behavior.runCli(["cancel", "r1"], {});
+      await vi.advanceTimersByTimeAsync(1_000_000);
+      expect(t.retries).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not count idle reminders while a background job is still running", async () => {
@@ -721,6 +877,9 @@ describe("blackboard in a shared checkout", () => {
     const workerB = "thr_3";
     const workerC = "thr_4";
 
+    // Write a file in the shared non-git checkout to verify auto-archive leaves it untouched.
+    write(t.checkout, "shared-work.txt", "keep me\n");
+
     // A waiting worker going idle while waiting for an answer must NOT be archived.
     const asked = text(await t.call("blackboard_ask_user", { question: "Which mode?" }, workerA));
     await t.idle(workerA, "Waiting for answer.");
@@ -742,9 +901,11 @@ describe("blackboard in a shared checkout", () => {
     await t.call("blackboard_stop_intent", { intentId: bId, reason: "no longer needed" }, planner);
     expect(t.archived).toEqual([workerA, workerB]);
 
-    // Transient failure retries without archiving; second failure blocks and archives.
-    await t.fail(workerC, "ECONNRESET");
-    expect(t.archived).toEqual([workerA, workerB]);
+    // Transient network failure retries 3 times without archiving; fourth failure blocks and archives.
+    for (let i = 0; i < 3; i += 1) {
+      await t.fail(workerC, "ECONNRESET");
+      expect(t.archived).toEqual([workerA, workerB]);
+    }
     await t.fail(workerC, "ECONNRESET");
     expect(t.archived).toEqual([workerA, workerB, workerC]);
 
@@ -766,9 +927,10 @@ describe("blackboard in a shared checkout", () => {
     await t.idle(reviewer, "Submitted.");
     expect(t.archived).toEqual([workerA, workerB, workerC, reviewer]);
 
-    // Planner thread is never archived.
+    // Planner thread is never archived, and shared non-git checkout files remain untouched.
     await t.idle(planner, "Reporting to user.");
     expect(t.archived).not.toContain(planner);
+    expect(readFileSync(join(t.checkout, "shared-work.txt"), "utf8")).toBe("keep me\n");
   });
 
   it("keeps a canceled run canceled while its planner is still mid-turn", async () => {
