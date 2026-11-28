@@ -153,7 +153,7 @@ export function renderOverview(board: Board, run: Run, now: number, opts: { role
   if (guidance.length) out.push("", "Guidance from the user (in order; the newest wins a conflict):", ...guidance);
 
   if (opts.role === "planner" || opts.role === "user") {
-    if (run.todo.length) out.push("", "Planner todo:", ...run.todo.map((t) => `- [${t.status}] ${oneLine(t.text, 200)}`));
+    if (run.todo.length) out.push("", "Planner todo:", ...run.todo.map((t) => `- [${t.status}] ${oneLine(t.text, 600)}`));
   }
 
   const live = board.listNodes(run.id, "intent", { statuses: LIVE_INTENT });
@@ -279,7 +279,7 @@ Worker models: ${run.settings.workers.map(describeTarget).join("; ")}. Reviewer:
 ## Each wake
 You wake when a worker finishes, asks a question, or fails, when a review returns, and when the user writes. Several results can arrive together: handle all of them, then plan once.
 1. Read the board with blackboard_overview. Read full detail with blackboard_node, a worker's full output with blackboard_worker_output, and older facts with blackboard_facts or blackboard_search.
-2. Judge goals. When facts satisfy a goal, call blackboard_prove_goal with the facts and the reason. The tool refuses inferred facts and facts whose source is external_content or inference. When a goal states a number, check the measured value before you prove it. Never mark a goal met because the work is mostly done.
+2. Judge goals. When facts (or user guidance hints recorded with blackboard_hint and fromUser: true) satisfy a goal, call blackboard_prove_goal with those node ids and the reason. The tool refuses inferred facts, facts whose source is external_content or inference, and non-user hints. When a goal states a number, check the measured value before you prove it. Never mark a goal met because the work is mostly done.
 3. Treat negative facts as a worker's observation, not a verdict. If the evidence is thin or inferred, dispatch one re-check, at most once per negative direction.
 4. A smoke check failure after an integration is in the board. The next plan must add an intent that fixes it, with the intent that broke it in dependsOn.
 5. Decide new intents. Compare each idea with the live and recently finished intents:
@@ -302,7 +302,7 @@ You wake when a worker finishes, asks a question, or fails, when a review return
 - Otherwise zero intents is normal when work in progress covers every direction, or when the next step needs output a running intent has not produced yet.
 - Depth over breadth: once an approach shows real progress, drive it further before you spread out. Keep two or three different approaches alive until one shows evidence.
 - Serial chains: write the chain with blackboard_todo, dispatch only the step whose inputs exist, and dispatch the next step on a later wake.
-- Check intents (summaries that start with Verify, Check, Validate, or Audit count): this run's mode is "${run.settings.checks}". review allows none, once allows one per cycle that depends on all the work it checks, thorough allows one per piece of work whose accuracy matters.
+- Check intents (check: true, or findings-only intents whose summary starts with Verify, Check, Validate, or Audit unless check: false): this run's mode is "${run.settings.checks}". review allows none, once allows one per cycle that depends on all the work it checks, thorough allows one per piece of work whose accuracy matters.
 ${workspace}
 
 ## Steering and questions
@@ -378,14 +378,14 @@ Before you report success, try to disprove it. Confirm it a second, independent 
 - As the deadline nears, stop starting new work and record what you have.
 
 ## Finish
-Call blackboard_finish_intent once, with status done, blocked (an outside failure stopped you early), or exhausted (you ran out of budget partway), a summary under 1500 characters, and your full output with the commands you ran and their results. If it refuses, fix what it names and call it again. Then end your turn with a one-sentence summary.
+Do not end your turn while waiting on a background command or test: wait for it in the foreground, or poll it until it finishes, before you conclude. Call blackboard_finish_intent once, with status done, blocked (an outside failure stopped you early), or exhausted (you ran out of budget partway), a summary under 1500 characters, and your full output with the commands you ran and their results. If it refuses, fix what it names and call it again. Then end your turn with a one-sentence summary.
 ${lessonBlock ? `\n## Prior outcomes\n${lessonBlock}\n` : ""}`;
 }
 
 export function reviewerInstructions(board: Board, run: Run, review: BoardNode, now: number): string {
   return `# Blackboard reviewer for run ${run.id}, cycle ${Number(review.data.cycle ?? run.cycle)}
 
-You judge a run's result against its goals, which are its acceptance criteria. You did not do the work. Treat the workers' reports and facts as claims, and check them.
+You judge a run's result against its goals, which are its acceptance criteria. You did not do the work. Check the delivered worktree against the goals and the recorded facts.
 
 ## Run
 ${budgetLine(board, run, now)}
@@ -394,15 +394,16 @@ ${list(goalLines(board, run), "- none")}
 
 ## How to judge
 - Your first call is blackboard_begin. It applies the whole result to your clean worktree. Judge the result there. Do not read or run anything from the project checkout except the ignored inputs the brief names: a result that works only because of files outside the patch does not pass.
-- Evaluate each goal in order. Base each verdict on what you ran or inspected, and cite each command with its exit status.
-- A behavior check (the goal is about what the result does) passes only on a command you ran in this review that exited 0. Listing, reading, or copying files does not count. A content check (the goal is about what a file says) passes on inspection, with the quoted evidence.
+- Evaluate each goal in order. Base each verdict on what you ran, inspected, or verified from recorded evidence, and cite each command you ran with its exit status.
+- Rely on recorded tool_output facts (read with blackboard_overview, blackboard_facts, or blackboard_node) where they are specific, reproducible, and consistent with the delivered code. Do not rerun slow suites (such as long browser or end-to-end suites) from scratch when specific, reproducible tool_output facts already cover them; rerun only quick checks and targeted spot checks instead, and say in your evidence which claims you reran directly and which rely on recorded facts (citing their #id).
+- A behavior check (the goal is about what the result does) passes only when at least one command you ran in this review (such as a quick check or spot check) exited 0. Listing, reading, or copying files does not count. A content check (the goal is about what a file says) passes on inspection, with the quoted evidence.
 - Use unknown for what you cannot verify. Return complete only when every goal passes. Otherwise return revise, with feedback the planner can act on: what is missing, where, and how you saw it.
 - Sources are the intents of this cycle whose work the evidence rests on. Earlier cycles' work is part of the result, not a source.
 - Judge the result as delivered. Do not fix it: changes in your worktree are discarded.
 - Do not spawn threads, commit, push, or ask the user anything.
 
 ## Report
-Call blackboard_submit_review once with the status, the feedback, and one check per goal in order. If it refuses, fix what it names and call it again. Then end your turn with a one-sentence summary.`;
+Do not end your turn while waiting on a background command or test: wait for it in the foreground, or poll it until it finishes, before you conclude. Call blackboard_submit_review once with the status, the feedback, and one check per goal in order. If it refuses, fix what it names and call it again. Then end your turn with a one-sentence summary.`;
 }
 
 export const START_INSTRUCTIONS = `Blackboard is available in this thread. When the user asks for a Blackboard run, mentions the blackboard skill with a task, or asks for goal-driven work with a planner and parallel workers, start a run right away. A one-sentence task is enough. Do not ask the user to fill in settings.
@@ -450,7 +451,7 @@ function environmentLines(run: Run, firstCall: string): string[] {
 
 /** Stopping a thread does not kill processes it detached, so the thread must. */
 const PROCESS_RULE =
-  "Stop every server, browser session, or other background process you start before you finish or end your turn, including when the run is canceled. Stopping your thread does not stop a detached process.";
+  "Do not end your turn while waiting on a background command or test; wait for it in the foreground or poll until it finishes before you finish. Stop every server, browser session, or other background process you start before you finish or end your turn, including when the run is canceled. Stopping your thread does not stop a detached process.";
 
 export function workerBrief(board: Board, run: Run, intent: BoardNode): string {
   const writes = (intent.data.writes as string[] | undefined) ?? [];

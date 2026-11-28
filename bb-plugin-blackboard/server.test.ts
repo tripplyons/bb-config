@@ -22,6 +22,8 @@ type Spawn = {
   providerId?: string;
 };
 type Send = { threadId: string; mode: string; input: Array<{ text: string }> };
+type Retry = { threadId: string; reason?: string };
+type ThreadEventStub = { type: string; data: Record<string, unknown> };
 
 function text(result: unknown): string {
   if (typeof result === "string") return result;
@@ -65,11 +67,14 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
   let next = 0;
   const spawns: Spawn[] = [];
   const sends: Send[] = [];
+  const retries: Retry[] = [];
   const stops: string[] = [];
   const archived: string[] = [];
   const metadata = new Map<string, unknown>();
   const envOf = new Map<string, string>();
   const paths = new Map<string, string>([["env_1", checkout]]);
+  const threadEvents = new Map<string, ThreadEventStub[]>();
+  const threadOutputs = new Map<string, string | null>();
   const { bb, harness } = createFakePluginHost({
     pluginId: "blackboard",
     agentSkillIds: ["blackboard"],
@@ -100,6 +105,10 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
           sends.push(input);
           return {};
         },
+        retry: async (input: Retry) => {
+          retries.push(input);
+          return {};
+        },
         stop: async ({ threadId }: { threadId: string }) => {
           stops.push(threadId);
           return {};
@@ -108,12 +117,19 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
           archived.push(threadId);
           return {};
         },
-        output: async () => ({ output: "final worker message" }),
+        output: async ({ threadId }: { threadId: string }) => ({
+          output: threadOutputs.has(threadId) ? threadOutputs.get(threadId)! : "final worker message",
+        }),
         getPluginMetadata: async ({ threadId }: { threadId: string }) => metadata.get(threadId) ?? null,
         events: {
           // The calling thread's latest turn ran on this model.
-          list: async ({ threadId }: { threadId: string }) =>
-            threadId === "thr_origin" ? [{ type: "client/turn/requested", data: { execution: { model: "claude-opus-5-5", reasoningLevel: "high" } } }] : [],
+          list: async ({ threadId, types }: { threadId: string; types?: string[] }) => {
+            const custom = threadEvents.get(threadId);
+            if (custom) return types?.length ? custom.filter((e) => types.includes(e.type)) : custom;
+            return threadId === "thr_origin" && (!types || types.includes("client/turn/requested"))
+              ? [{ type: "client/turn/requested", data: { execution: { model: "claude-opus-5-5", reasoningLevel: "high" } } }]
+              : [];
+          },
         },
       },
       projects: {
@@ -142,9 +158,33 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
       }),
     );
   const worktree = (threadId: string) => paths.get(envOf.get(threadId) ?? "")!;
-  const idle = (threadId: string, lastAssistantText = "") =>
-    harness.behavior.emitThreadEvent("thread.idle", { thread: makeThreadResponse({ id: threadId }), lastAssistantText } as never);
-  return { bb, harness, call, configure, spawns, sends, stops, archived, worktree, idle, checkout };
+  const idle = (threadId: string, lastAssistantText = "", threadPatch: Record<string, unknown> = {}) =>
+    harness.behavior.emitThreadEvent("thread.idle", {
+      thread: makeThreadResponse({ id: threadId, ...threadPatch }),
+      lastAssistantText,
+    } as never);
+  const fail = (threadId: string, error?: string | null) =>
+    harness.behavior.emitThreadEvent("thread.failed", {
+      thread: makeThreadResponse({ id: threadId }),
+      error,
+    } as never);
+  return {
+    bb,
+    harness,
+    call,
+    configure,
+    spawns,
+    sends,
+    retries,
+    stops,
+    archived,
+    worktree,
+    idle,
+    fail,
+    threadEvents,
+    threadOutputs,
+    checkout,
+  };
 }
 
 type T = Awaited<ReturnType<typeof setup>>;
@@ -429,17 +469,20 @@ describe("blackboard in a shared checkout", () => {
     expect(second).toMatch(/failed two reviews in a row/);
   });
 
-  it("reminds an idle worker once, then marks it exhausted; a failed thread is blocked", async () => {
+  it("reminds an idle worker up to 3 times before exhausting; a failed thread is blocked and notifies the planner", async () => {
     const t = await setup();
     const planner = await startRun(t, { parallel: 1 });
     await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
     await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
     expect(t.spawns).toHaveLength(2);
 
-    await t.idle("thr_2", "I got halfway.");
-    expect(t.spawns).toHaveLength(2);
-    expect(t.sends.at(-1)!.threadId).toBe("thr_2");
-    expect(t.sends.at(-1)!.input[0]!.text).toMatch(/blackboard_finish_intent/);
+    for (let i = 0; i < 3; i += 1) {
+      await t.idle("thr_2", "I got halfway.");
+      expect(t.spawns).toHaveLength(2);
+      expect(t.sends.at(-1)!.threadId).toBe("thr_2");
+      expect(t.sends.at(-1)!.mode).toBe("steer-if-active");
+      expect(t.sends.at(-1)!.input[0]!.text).toMatch(/blackboard_finish_intent/);
+    }
 
     await t.idle("thr_2", "I got halfway.");
     expect(t.spawns).toHaveLength(3);
@@ -447,8 +490,177 @@ describe("blackboard in a shared checkout", () => {
     expect(output).toContain("[exhausted]");
     expect(output).toContain("I got halfway.");
 
-    await t.harness.behavior.emitThreadEvent("thread.failed", { thread: makeThreadResponse({ id: "thr_3" }), error: "boom" } as never);
+    await t.fail("thr_3", "boom");
     expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/blocked/);
+    const plannerNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+    expect(plannerNotice?.mode).toBe("steer-if-active");
+    expect(plannerNotice?.input[0]!.text).toMatch(/failed.*boom/i);
+  });
+
+  it("always sends steer-if-active messages for notifications, answers, steers, and reminders", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Work" }] }, planner);
+
+    // Planner steer to worker.
+    await t.call("blackboard_steer", { intentId: intentId(text(await t.call("blackboard_overview", {}, planner)), "Work"), message: "focus" }, planner);
+    // Worker idle reminder.
+    await t.idle("thr_2");
+    // Worker asks question; planner answers via tool.
+    const asked1 = text(await t.call("blackboard_ask_user", { question: "Q1?" }, "thr_2"));
+    await t.call("blackboard_answer", { questionId: Number(/#(\d+)/.exec(asked1)![1]), answer: "A1" }, planner);
+    // Worker asks another question; user answers via CLI.
+    const asked2 = text(await t.call("blackboard_ask_user", { question: "Q2?" }, "thr_2"));
+    await t.harness.behavior.runCli(["answer", /#(\d+)/.exec(asked2)![1]!, "A2"], {});
+    // CLI hint notifies planner.
+    await t.harness.behavior.runCli(["hint", "r1", "steer", "planner"], {});
+
+    // Finish worker, start reviewer, trigger reviewer idle reminder.
+    await t.call("blackboard_record_fact", { facts: [observed("done")] }, "thr_2");
+    await t.call("blackboard_finish_intent", { status: "done", summary: "done" }, "thr_2");
+    await t.call("blackboard_request_review", {}, planner);
+    await t.idle("thr_3");
+
+    expect(t.sends.length).toBeGreaterThanOrEqual(6);
+    for (const send of t.sends) {
+      expect(send.mode).toBe("steer-if-active");
+    }
+  });
+
+  it("reads real failure causes, retries transient errors once, and notifies the planner on worker and reviewer failures", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Worker A" }] }, planner);
+
+    // Worker fails with undefined error, real cause is transient ECONNRESET in provider/error.
+    t.threadEvents.set("thr_2", [
+      { type: "provider/error", data: { message: "read ECONNRESET", errorInfo: { category: "connection-failed", httpStatusCode: null } } },
+    ]);
+    await t.fail("thr_2", undefined);
+    expect(t.retries).toHaveLength(1);
+    expect(t.retries[0]).toMatchObject({ threadId: "thr_2" });
+    // Still running after the automatic transient retry; planner not notified of failure yet.
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
+    expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(0);
+
+    // Second failure is not retried again: marks blocked with real cause and notifies planner.
+    await t.fail("thr_2", undefined);
+    expect(t.retries).toHaveLength(1);
+    const overviewAfterWorker = text(await t.call("blackboard_overview", {}, planner));
+    expect(overviewAfterWorker).toMatch(/\[blocked/);
+    expect(overviewAfterWorker).toContain("read ECONNRESET");
+    expect(overviewAfterWorker).not.toContain("unknown error");
+    const workerNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+    expect(workerNotice?.mode).toBe("steer-if-active");
+    expect(workerNotice?.input[0]!.text).toContain("read ECONNRESET");
+
+    // Non-transient failure with undefined error falls back to thread output.
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Worker B" }] }, planner);
+    t.threadOutputs.set("thr_3", "Fatal syntax error in config");
+    await t.fail("thr_3", null);
+    expect(t.retries).toHaveLength(1);
+    const overviewAfterB = text(await t.call("blackboard_overview", {}, planner));
+    expect(overviewAfterB).toContain("Fatal syntax error in config");
+
+    // Reviewer dies on transient 503 with undefined error: retries once, fails + notifies planner on second.
+    await t.call("blackboard_request_review", {}, planner);
+    const reviewer = "thr_4";
+    t.threadEvents.set(reviewer, [
+      { type: "provider/error", data: { message: "HTTP 503 Service Unavailable", errorInfo: { category: "overloaded", httpStatusCode: 503 } } },
+    ]);
+    await t.fail(reviewer, undefined);
+    expect(t.retries).toHaveLength(2);
+    expect(t.retries[1]).toMatchObject({ threadId: reviewer });
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Review of cycle 1/);
+
+    await t.fail(reviewer, undefined);
+    expect(t.retries).toHaveLength(2);
+    const overviewAfterReview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overviewAfterReview).toMatch(/\[failed\].*Review of cycle 1/);
+    expect(overviewAfterReview).toContain("HTTP 503 Service Unavailable");
+    const reviewNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+    expect(reviewNotice?.mode).toBe("steer-if-active");
+    expect(reviewNotice?.input[0]!.text).toContain("HTTP 503 Service Unavailable");
+  });
+
+  it("does not count idle reminders while a background job is still running", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Long suite" }] }, planner);
+
+    // Background task is running on the worker thread.
+    t.threadEvents.set("thr_2", [
+      { type: "item/started", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "running" } } },
+    ]);
+    for (let i = 0; i < 4; i += 1) {
+      await t.idle("thr_2", "Waiting for tests...");
+    }
+    // Still running (not exhausted) because background reminders did not consume RETRY_LIMIT.
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
+    expect(t.sends.at(-1)!.mode).toBe("steer-if-active");
+    expect(t.sends.at(-1)!.input[0]!.text).toMatch(/background job is still running/i);
+
+    // Once the background task completes, normal idle retries (3) apply before exhaustion.
+    t.threadEvents.set("thr_2", [
+      { type: "item/backgroundTask/completed", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "completed" } } },
+      { type: "item/started", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "running" } } },
+    ]);
+    for (let i = 0; i < 3; i += 1) {
+      await t.idle("thr_2", "Done waiting.");
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
+    }
+    await t.idle("thr_2", "Still forgot.");
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[exhausted/);
+
+    // Same for a reviewer with an active background agent/command.
+    await t.call("blackboard_request_review", {}, planner);
+    for (let i = 0; i < 4; i += 1) {
+      await t.idle("thr_3", "Waiting for suite...", { activeBackgroundAgentCount: 1 });
+    }
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running\] Review of cycle 1/);
+  });
+
+  it("respects explicit check: false and does not treat intents with writes as checks by wording alone", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { checks: "once" });
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+
+    // Findings-only intent starting with Verify consumes the cycle's single check slot.
+    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Verify the current baseline" }] }, planner))).toBe(false);
+    // A second findings-only check-worded intent without check: false is refused.
+    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Check the error paths" }] }, planner))).toBe(true);
+    // Explicit check: false overrides wording even with no writes.
+    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Check the error paths", check: false }] }, planner))).toBe(false);
+    // An intent with writes is not treated as a check by wording alone.
+    expect(
+      isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Verify and fix parser edge cases", writes: ["src/parser.ts"] }] }, planner)),
+    ).toBe(false);
+    // Explicit check: true still counts as a check even with writes.
+    expect(
+      isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Write smoke harness", writes: ["src/smoke.ts"], check: true }] }, planner)),
+    ).toBe(true);
+  });
+
+  it("allows proving a goal with a fromUser hint and raised todo/prove limits", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { review: false });
+    await t.call("blackboard_set_goals", { add: ["Acceptable latency"] }, planner);
+    const [goal] = goalIds(text(await t.call("blackboard_overview", {}, planner)));
+
+    const plannerHint = text(await t.call("blackboard_hint", { text: "Looks fine to me" }, planner));
+    const plannerHintId = Number(/Hint #(\d+)/.exec(plannerHint)![1]);
+    expect(isError(await t.call("blackboard_prove_goal", { goalId: goal, evidence: [plannerHintId], reason: "planner says ok" }, planner))).toBe(true);
+
+    const userHint = text(await t.call("blackboard_hint", { text: "Accept the 5ms regression", fromUser: true }, planner));
+    const userHintId = Number(/Hint #(\d+)/.exec(userHint)![1]);
+    const longReason = "User explicitly accepted the regression: " + "x".repeat(1400);
+    expect(isError(await t.call("blackboard_prove_goal", { goalId: goal, evidence: [userHintId], reason: longReason }, planner))).toBe(false);
+
+    const longTodo = "Step: " + "y".repeat(500);
+    expect(isError(await t.call("blackboard_todo", { items: [{ text: longTodo, status: "pending" }] }, planner))).toBe(false);
   });
 
   it("routes questions and answers between worker, planner, and user", async () => {

@@ -7,7 +7,7 @@
 //   spawns        goal → intent        (the intent works toward the goal)
 //   derived_from  fact/hint/intent → intent or fact (the child came from it)
 //   yields        intent → fact/hint/question (the intent produced it)
-//   proves        fact → goal
+//   proves        fact/hint → goal
 //   depends_on    intent → intent      (the downstream intent waits for it)
 
 import type Database from "better-sqlite3";
@@ -343,11 +343,17 @@ export function describeTarget(target: Target): string {
   return parts.join(" / ");
 }
 
-/** Words that make an intent a check intent whatever its flag says. */
+/** Words that mark a findings-only intent as a check intent when `check` is omitted. */
 const CHECK_WORDS = /^\s*(verify|check|validate|audit|confirm|double-check|re-check|recheck|cross-check)\b/i;
 
-export function isCheckIntent(summary: string, flag: boolean | undefined): boolean {
-  return Boolean(flag) || CHECK_WORDS.test(summary);
+export function isCheckIntent(
+  summary: string,
+  flag: boolean | undefined,
+  writes?: readonly string[],
+): boolean {
+  if (flag !== undefined) return flag;
+  if (writes?.length) return false;
+  return CHECK_WORDS.test(summary);
 }
 
 /** Normalizes a repository-relative path; refuses absolute and parent paths. */
@@ -767,19 +773,32 @@ export class Board {
   }
 
   /**
-   * Marks a goal met. Evidence must be facts from this run that were seen
-   * directly (`observed`) and whose source is a tool the agent ran or the user.
-   * An inferred fact, or one taken from external content, cannot close a goal.
+   * Marks a goal met. Evidence must be observed facts from this run whose
+   * source is a tool the agent ran or the user, or active guidance hints from
+   * the user (`fromUser`). An inferred fact, external content, or a non-user
+   * hint cannot close a goal.
    */
   proveGoal(runId: string, goalId: number, evidenceIds: number[], reason: string, origin: string): BoardNode {
     const goal = this.requireNode(goalId, runId, "goal");
     if (goal.status === "met") throw new BoardError(`goal #${goalId} is already met`);
     if (!reason.trim()) throw new BoardError(`give the reason the evidence satisfies goal #${goalId}`);
-    if (evidenceIds.length === 0) throw new BoardError(`cite at least one fact as evidence`);
+    if (evidenceIds.length === 0) throw new BoardError(`cite at least one fact or user hint as evidence`);
     for (const id of evidenceIds) {
       const node = this.getNode(id);
-      if (!node || node.runId !== runId || node.kind !== "fact") {
-        throw new BoardError(`evidence #${id} is not a fact of run ${runId}`);
+      if (!node || node.runId !== runId) {
+        throw new BoardError(`evidence #${id} is not a node of run ${runId}`);
+      }
+      if (node.kind === "hint") {
+        if (node.origin !== "user") {
+          throw new BoardError(
+            `hint #${id} is not from the user. Only observed tool_output/user_input facts or user guidance hints (fromUser) can prove a goal.`,
+          );
+        }
+        if (node.status !== "active") throw new BoardError(`hint #${id} is not active`);
+        continue;
+      }
+      if (node.kind !== "fact") {
+        throw new BoardError(`evidence #${id} is a ${node.kind}, not a fact or user hint of run ${runId}`);
       }
       if (node.status !== "active") throw new BoardError(`fact #${id} was retracted`);
       if (node.data.confidence !== "observed") {
@@ -850,10 +869,10 @@ export class Board {
       if (batchKeys.has(key)) throw new BoardError(`intent "${oneLine(spec.summary, 80)}" appears twice in this call`);
       batchKeys.add(key);
     }
-    const checks = specs.filter((s) => isCheckIntent(s.summary, s.check)).length;
+    const checks = specs.filter((s) => isCheckIntent(s.summary, s.check, s.writes)).length;
     if (checks) {
       if (run.settings.checks === "review") {
-        throw new BoardError(`this run's check mode is "review": the reviewer is the only check. Dispatch work, not check intents (summaries that start with Verify, Check, Validate, or Audit count as checks).`);
+        throw new BoardError(`this run's check mode is "review": the reviewer is the only check. Dispatch work, not check intents (findings-only summaries starting with Verify, Check, Validate, or Audit count as checks unless check: false).`);
       }
       if (run.settings.checks === "once") {
         const thisCycle = this.listNodes(runId, "intent").filter(
@@ -928,7 +947,7 @@ export class Board {
           detail: spec.instructions?.trim() || null,
           data: {
             dependsOn,
-            check: isCheckIntent(spec.summary, spec.check),
+            check: isCheckIntent(spec.summary, spec.check, spec.writes),
             priority: spec.priority ?? 5,
             attempts: 0,
             cycle: run.cycle,
