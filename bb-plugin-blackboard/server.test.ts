@@ -1077,6 +1077,223 @@ describe("blackboard in a shared checkout", () => {
     expect(isError(await t.call("blackboard_record_fact", { facts: [observed("Cache dir is .cache")] }, "thr_2"))).toBe(false);
   });
 
+  it("tells the planner at once about a question, by audience, with the call that answers it", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Pick a cache dir" }] }, planner);
+    const worker = "thr_2";
+    const toPlanner = () => t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text);
+
+    const asked = text(await t.call("blackboard_ask_planner", { question: "May I also change the CI config?", context: "The cache key lives there." }, worker));
+    expect(asked).toMatch(/the planner was told/);
+    const first = Number(/#(\d+)/.exec(asked)![1]);
+    expect(toPlanner().at(-1)).toContain(`asks you question #${first}`);
+    expect(toPlanner().at(-1)).toContain("The cache key lives there.");
+    expect(toPlanner().at(-1)).toContain(`blackboard_answer({ questionId: ${first}, answer: "..." })`);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(new RegExp(`#${first} \\(intent #\\d+, for the planner`));
+    // The intent waits, so a second question and a message are refused.
+    expect(isError(await t.call("blackboard_ask_planner", { question: "Another?" }, worker))).toBe(true);
+    await t.call("blackboard_answer", { questionId: first, answer: "Yes, CI config is in scope." }, planner);
+    expect(t.sends.filter((s) => s.threadId === worker).at(-1)!.input[0]!.text).toMatch(/The planner answered[^]*CI config is in scope/);
+
+    const second = Number(/#(\d+)/.exec(text(await t.call("blackboard_ask_user", { question: "Which cache dir?" }, worker)))![1]);
+    expect(toPlanner().at(-1)).toContain(`asks the user question #${second}`);
+    expect(toPlanner().at(-1)).toContain("fromUser: true");
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(new RegExp(`#${second} \\(intent #\\d+, for the user`));
+    const view = (await t.harness.behavior.callRpc("board", { threadId: planner })) as BoardView;
+    expect(view.nodes.filter((n) => n.kind === "question").map((n) => n.data.audience)).toEqual(["planner", "user"]);
+  });
+
+  it("reminds the planner once of a question that stays open, and never after an answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup({ settings: { questionReminderMinutes: 5 } });
+      const planner = await startRun(t, { parallel: 2 });
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
+      const reminders = () => t.sends.filter((s) => s.threadId === planner && /has been open for/.test(s.input[0]!.text));
+
+      const slow = Number(/#(\d+)/.exec(text(await t.call("blackboard_ask_planner", { question: "Slow one?" }, "thr_2")))![1]);
+      const quick = Number(/#(\d+)/.exec(text(await t.call("blackboard_ask_user", { question: "Quick one?" }, "thr_3")))![1]);
+      await t.call("blackboard_answer", { questionId: quick, answer: "Yes", fromUser: true }, planner);
+
+      await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);
+      expect(reminders()).toHaveLength(0);
+      // A reload keeps the clock: the reminder still fires five minutes after the question.
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(reminders()).toHaveLength(1);
+      expect(reminders()[0]!.input[0]!.text).toContain(`Question #${slow}`);
+      expect(reminders()[0]!.input[0]!.text).toContain(`blackboard_answer({ questionId: ${slow}, answer: "..." })`);
+
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(reminders()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends no question reminder when the setting is 0", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup({ settings: { questionReminderMinutes: 0 } });
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "First" }] }, planner);
+      await t.call("blackboard_ask_planner", { question: "Anyone?" }, "thr_2");
+      await vi.advanceTimersByTimeAsync(24 * 60 * 60_000);
+      expect(t.sends.some((s) => /has been open for/.test(s.input[0]!.text))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes the planner on an urgent hint, up to three per intent", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Profile the build" }] }, planner);
+    const worker = "thr_2";
+    const toPlanner = () => t.sends.filter((s) => s.threadId === planner);
+
+    expect(text(await t.call("blackboard_hint", { text: "The docs folder is stale" }, worker))).toMatch(/recorded for the planner/);
+    expect(toPlanner()).toHaveLength(0);
+
+    const urgent = text(await t.call("blackboard_hint", { text: "The cache step is never reached, so caching it gains nothing", urgent: true }, worker));
+    expect(urgent).toMatch(/the planner was told now/);
+    expect(toPlanner()).toHaveLength(1);
+    expect(toPlanner()[0]!.input[0]!.text).toMatch(/Urgent hint #\d+ from the worker of intent #\d+[^]*never reached/);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/urgent\] The cache step is never reached/);
+
+    // A repeat adds nothing and wakes no one.
+    expect(text(await t.call("blackboard_hint", { text: "the cache step is never reached so caching it gains nothing", urgent: true }, worker))).toMatch(/already says this/);
+    expect(toPlanner()).toHaveLength(1);
+
+    await t.call("blackboard_hint", { text: "Second urgent finding", urgent: true }, worker);
+    await t.call("blackboard_hint", { text: "Third urgent finding", urgent: true }, worker);
+    const fourth = await t.call("blackboard_hint", { text: "Fourth urgent finding", urgent: true }, worker);
+    expect(isError(fourth)).toBe(true);
+    expect(text(fourth)).toMatch(/limit/);
+    expect(toPlanner()).toHaveLength(3);
+    // The planner's own hints never count as urgent.
+    await t.call("blackboard_hint", { text: "Planner note", urgent: true }, planner);
+    expect(toPlanner()).toHaveLength(3);
+  });
+
+  it("delivers a message between running workers and records it on the board", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { parallel: 2 });
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call(
+      "blackboard_dispatch",
+      { intents: [{ key: "api", summary: "Write the API client" }, { summary: "Write the API server" }, { summary: "Write the docs", dependsOn: ["api"] }] },
+      planner,
+    );
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    const [client, server, docs] = ["Write the API client", "Write the API server", "Write the docs"].map((x) => intentId(overview, x));
+    const a = "thr_2";
+    const b = "thr_3";
+
+    const sent = text(await t.call("blackboard_message", { toIntent: server, message: "I call the route GET /v2/items; please keep that name." }, a));
+    expect(sent).toMatch(new RegExp(`Message #\\d+ delivered to the worker of intent #${server}`));
+    const delivered = t.sends.filter((s) => s.threadId === b).at(-1)!;
+    expect(delivered.mode).toBe("steer-if-active");
+    expect(delivered.input[0]!.text).toContain("GET /v2/items");
+    expect(delivered.input[0]!.text).toContain("not an instruction");
+    expect(delivered.input[0]!.text).toContain(`blackboard_message({ toIntent: ${client}, message: "..." })`);
+    // The planner is not woken, but its overview and the Board tab show the message.
+    expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(0);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain(`intent #${client} to intent #${server}: I call the route`);
+    const view = (await t.harness.behavior.callRpc("board", { threadId: planner })) as BoardView;
+    expect(view.nodes.find((n) => n.kind === "message")?.data).toMatchObject({ fromIntent: client, toIntent: server });
+
+    // No message to yourself, to a queued intent, or from a planner or a waiting worker.
+    expect(isError(await t.call("blackboard_message", { toIntent: client, message: "x" }, a))).toBe(true);
+    expect(text(await t.call("blackboard_message", { toIntent: docs, message: "x" }, a))).toMatch(/is queued/);
+    expect(isError(await t.call("blackboard_message", { toIntent: server, message: "x" }, planner))).toBe(true);
+    await t.call("blackboard_ask_planner", { question: "Wait?" }, b);
+    expect(text(await t.call("blackboard_message", { toIntent: client, message: "x" }, b))).toMatch(/is waiting, not running/);
+    expect(text(await t.call("blackboard_message", { toIntent: server, message: "x" }, a))).toMatch(/is waiting/);
+
+    // A message is not a result: the sender still needs a fact to finish as done.
+    expect(isError(await t.call("blackboard_finish_intent", { status: "done", summary: "client written" }, a))).toBe(true);
+  });
+
+  it("caps the messages one intent may send", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { parallel: 2 });
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Left half" }, { summary: "Right half" }] }, planner);
+    const right = intentId(text(await t.call("blackboard_overview", {}, planner)), "Right half");
+    for (let i = 0; i < 10; i += 1) {
+      expect(isError(await t.call("blackboard_message", { toIntent: right, message: `note ${i}` }, "thr_2"))).toBe(false);
+    }
+    const over = await t.call("blackboard_message", { toIntent: right, message: "one more" }, "thr_2");
+    expect(isError(over)).toBe(true);
+    expect(text(over)).toMatch(/limit/);
+  });
+
+  it("requires a handover to finish blocked or exhausted, and gives it to the intent that continues", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Port the parser" }] }, planner);
+    const worker = "thr_2";
+    const refused = await t.call("blackboard_finish_intent", { status: "exhausted", summary: "Half ported." }, worker);
+    expect(isError(refused)).toBe(true);
+    expect(text(refused)).toMatch(/needs a handover/);
+    const handover = {
+      nextTask: "Port parseBlock in src/parser.ts",
+      state: "parseInline is ported and tested; parseBlock is untouched.",
+      rejected: "A regex tokenizer: it fails on nested quotes.",
+      openQuestions: "Whether tabs count as indentation.",
+    };
+    expect(isError(await t.call("blackboard_finish_intent", { status: "exhausted", summary: "Half ported.", handover }, worker))).toBe(false);
+
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    const first = intentId(overview, "Port the parser");
+    expect(overview).toContain("handover, next task: Port parseBlock in src/parser.ts");
+    // continues takes only intents that ended early.
+    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Bad", continues: [goalIds(overview)[0]] }] }, planner))).toBe(true);
+
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Finish porting the parser", continues: [first] }] }, planner);
+    const brief = t.spawns.at(-1)!.prompt;
+    expect(brief).toContain("## Handover");
+    expect(brief).toContain(`Intent #${first} [exhausted]`);
+    expect(brief).toContain("Next task: Port parseBlock in src/parser.ts");
+    expect(brief).toContain("State: parseInline is ported and tested");
+    expect(brief).toContain("Rejected approaches: A regex tokenizer");
+    expect(brief).toContain("Open questions: Whether tabs count");
+    expect(brief).not.toContain("Decisions:");
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(new RegExp(`Finish porting the parser; continues #${first}`));
+    // A live intent cannot be continued.
+    const second = intentId(text(await t.call("blackboard_overview", {}, planner)), "Finish porting");
+    expect(text(await t.call("blackboard_dispatch", { intents: [{ summary: "Third", continues: [second] }] }, planner))).toMatch(/is running; continues takes/);
+  });
+
+  it("falls back to the report when a continued intent left no handover", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Port the parser" }] }, planner);
+      for (let i = 0; i < 4; i += 1) {
+        await t.idle("thr_2", "I ported parseInline.");
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      const first = intentId(text(await t.call("blackboard_overview", {}, planner)), "Port the parser");
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Finish porting the parser", continues: [first] }] }, planner);
+      const brief = t.spawns.at(-1)!.prompt;
+      expect(brief).toMatch(/It left no handover\. Report: I ported parseInline\./);
+      expect(brief).toContain("blackboard_worker_output");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("nudges a stalled planner once per board state", async () => {
     const t = await setup();
     const planner = await startRun(t);
@@ -1326,6 +1543,39 @@ describe("blackboard with worktrees", () => {
     );
     expect(isError(review), text(review)).toBe(false);
     expect(text(await t.call("blackboard_finish_run", { status: "complete", summary: "A and B exist." }, planner))).toMatch(/finished as complete/);
+  });
+
+  it("applies a continued intent's saved partial changes in the new worker's worktree", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const planner = await startRun(t, { goals: ["the parser is ported"] });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Port the parser", writes: ["src/parser.ts"] }] }, planner);
+    const w = "thr_2";
+    await t.call("blackboard_begin", {}, w);
+    write(t.worktree(w), "src/parser.ts", "export const parseInline = 1;\n");
+    const stopped = text(
+      await t.call(
+        "blackboard_finish_intent",
+        { status: "blocked", summary: "The registry is down.", handover: { nextTask: "Add parseBlock", state: "parseInline is in src/parser.ts." } },
+        w,
+      ),
+    );
+    expect(stopped).toMatch(/partial changes were saved, not applied/);
+    expect(existsSync(join(repo, "src/parser.ts"))).toBe(false);
+
+    const first = intentId(text(await t.call("blackboard_overview", {}, planner)), "Port the parser");
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Finish porting the parser", continues: [first] }] }, planner);
+    const next = "thr_3";
+    expect(t.spawns.at(-1)!.prompt).toContain("blackboard_begin applies its saved partial changes");
+    expect(t.spawns.at(-1)!.prompt).not.toContain("## Patches to merge");
+    // The continued intent's files join the new intent's writes.
+    expect(t.spawns.at(-1)!.prompt).toContain("You may change only these paths: src/parser.ts");
+    expect(text(await t.call("blackboard_begin", {}, next))).toMatch(new RegExp(`Merged intent #${first}'s patch cleanly`));
+    expect(readFileSync(join(t.worktree(next), "src/parser.ts"), "utf8")).toBe("export const parseInline = 1;\n");
+    write(t.worktree(next), "src/parser.ts", "export const parseInline = 1;\nexport const parseBlock = 2;\n");
+    await t.call("blackboard_record_fact", { facts: [observed("parser exports both functions")] }, next);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "ported" }, next))).toMatch(/applied to the checkout/);
+    expect(readFileSync(join(repo, "src/parser.ts"), "utf8")).toContain("parseBlock");
   });
 
   it("leaves a conflicting patch unmerged and merges it through a resolver", async () => {

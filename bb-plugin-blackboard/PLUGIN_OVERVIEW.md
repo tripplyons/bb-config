@@ -11,7 +11,12 @@ reviewer passes every criterion.
   goals with facts.
 - Worker threads that each do one intent in a managed worktree, record facts
   with evidence and a confidence level, pass leads to the planner as hints, and
-  ask you questions when they cannot proceed.
+  ask the planner or you a question when they cannot proceed.
+- Direct lines between agents: a question reaches the planner at once, an
+  urgent hint wakes it mid-run, and a worker can send a short note to another
+  running worker. A question left open for 10 minutes sends one reminder.
+- Handovers: a worker that stops early records the next task and what it
+  ruled out, and the worker that continues the intent starts from that.
 - Automatic patches: each worker's changes are checked against its paths and
   applied to the planner's checkout, followed by your smoke check. Nothing is
   committed.
@@ -38,7 +43,9 @@ account, API key, or external service.
 
 The workflow follows the planner, worker, and knowledge-graph design of
 [ARTEX](https://github.com/BaaRai/ARTEX), applied to general work, with the
-criteria, worktree, and review flow of the `bb-altex` skill.
+criteria, worktree, and review flow of the `bb-altex` skill. The ask, urgent
+hint, handover, and worker message paths adapt
+[pi-intercom](https://pi.dev/packages/pi-intercom).
 
 ## For agents
 

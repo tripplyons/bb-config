@@ -180,7 +180,24 @@ export interface Run {
   finishedAt: number | null;
 }
 
-export type NodeKind = "goal" | "constraint" | "intent" | "fact" | "hint" | "question" | "review" | "fix";
+export type NodeKind = "goal" | "constraint" | "intent" | "fact" | "hint" | "question" | "review" | "fix" | "message";
+
+/** Who a worker's question is for. The planner relays a user question. */
+export type Audience = "user" | "planner";
+
+/** What a worker that ends blocked or exhausted leaves for the worker that continues it. */
+export interface Handover {
+  nextTask: string;
+  state: string;
+  decisions?: string;
+  rejected?: string;
+  openQuestions?: string;
+}
+
+/** Urgent hints one intent may send. Each one wakes the planner. */
+export const URGENT_HINT_LIMIT = 3;
+/** Messages one intent may send to other workers. */
+export const MESSAGE_LIMIT = 10;
 
 export type IntentStatus =
   | "queued"
@@ -384,6 +401,8 @@ export interface IntentSpec {
   writes?: string[];
   /** Unmerged intents whose patches this intent merges into the checkout. */
   resolves?: number[];
+  /** Blocked, exhausted, or stopped intents whose work this intent continues from their handovers. */
+  continues?: number[];
 }
 
 /** One criterion's verdict in a review, in goal order. */
@@ -918,6 +937,20 @@ export class Board {
           for (const f of (target.data.files as string[] | undefined) ?? []) writes.add(f);
           resolves.push(id);
         }
+        const continues: number[] = [];
+        for (const id of spec.continues ?? []) {
+          const target = this.requireNode(id, runId, "intent");
+          if (!["exhausted", "blocked", "stopped"].includes(target.status)) {
+            throw new BoardError(`intent #${id} is ${target.status}; continues takes blocked, exhausted, or stopped intents`);
+          }
+          if (continues.includes(id)) continue;
+          continues.push(id);
+          // Saved partial work comes along, the way resolves applies it.
+          if (target.data.patch && !resolves.includes(id)) {
+            for (const f of (target.data.files as string[] | undefined) ?? []) writes.add(f);
+            resolves.push(id);
+          }
+        }
         const writeList = [...writes];
         // Concurrent intents that can touch the same paths would conflict at integration.
         const mine = new Set(dependsOn.flatMap((d) => [d, ...this.ancestors(d)]));
@@ -937,7 +970,9 @@ export class Board {
             .map((id) => ({ id, rel: "derived_from" as Rel })),
           ...(explicitGoals.length ? explicitGoals : goals.map((g) => g.id)).map((id) => ({ id, rel: "spawns" as Rel })),
           ...dependsOn.map((id) => ({ id, rel: "depends_on" as Rel })),
-          ...resolves.map((id) => ({ id, rel: "derived_from" as Rel })),
+          ...[...new Set([...resolves, ...continues])]
+            .filter((id) => !(spec.parents ?? []).includes(id))
+            .map((id) => ({ id, rel: "derived_from" as Rel })),
         ];
         const node = this.addNode({
           runId,
@@ -953,6 +988,7 @@ export class Board {
             cycle: run.cycle,
             writes: writeList,
             resolves,
+            continues,
             target: rotation % workerCount,
           },
           origin,
@@ -1113,17 +1149,44 @@ export class Board {
     return results;
   }
 
-  addHint(runId: string, text: string, origin: string, intentId: number | null, parents: number[] = []): BoardNode {
+  /** The hint in the run that says the same as `text`, if any. */
+  findHint(runId: string, text: string): BoardNode | null {
+    const key = normalizeText(text);
+    return this.listNodes(runId, "hint").find((h) => normalizeText(h.summary) === key) ?? null;
+  }
+
+  /**
+   * Records a hint, or returns the existing hint that says the same. An
+   * urgent hint is one the server sends to the planner at once; an intent
+   * gets `URGENT_HINT_LIMIT` of them.
+   */
+  addHint(
+    runId: string,
+    text: string,
+    origin: string,
+    intentId: number | null,
+    parents: number[] = [],
+    opts: { urgent?: boolean } = {},
+  ): BoardNode {
     const summary = text.trim();
     if (!summary) throw new BoardError(`the hint is empty`);
-    const dup = this.listNodes(runId, "hint").find((h) => normalizeText(h.summary) === normalizeText(summary));
+    const dup = this.findHint(runId, summary);
     if (dup) return dup;
+    const urgent = Boolean(opts.urgent) && intentId !== null;
+    if (urgent) {
+      const sent = this.listNodes(runId, "hint").filter((h) => h.data.urgent && Number(h.data.intentId) === intentId).length;
+      if (sent >= URGENT_HINT_LIMIT) {
+        throw new BoardError(
+          `your intent already sent ${URGENT_HINT_LIMIT} urgent hints, the limit. Record this one without urgent; the planner reads it at its next wake.`,
+        );
+      }
+    }
     return this.addNode({
       runId,
       kind: "hint",
       status: "active",
       summary,
-      data: { intentId },
+      data: { intentId, ...(urgent ? { urgent: true } : {}) },
       origin,
       parents: [
         ...(intentId !== null ? [{ id: intentId, rel: "yields" as Rel }] : []),
@@ -1132,7 +1195,14 @@ export class Board {
     });
   }
 
-  askQuestion(runId: string, intentId: number, question: string, context: string | null, origin: string): BoardNode {
+  askQuestion(
+    runId: string,
+    intentId: number,
+    question: string,
+    context: string | null,
+    origin: string,
+    audience: Audience = "user",
+  ): BoardNode {
     const intent = this.requireNode(intentId, runId, "intent");
     if (intent.status !== "running") throw new BoardError(`intent #${intentId} is ${intent.status}, not running`);
     const node = this.addNode({
@@ -1141,12 +1211,44 @@ export class Board {
       status: "open",
       summary: question.trim(),
       detail: context?.trim() || null,
-      data: { intentId },
+      data: { intentId, audience },
       origin,
       parents: [{ id: intentId, rel: "yields" }],
     });
     this.updateNode(intentId, { status: "waiting", data: { questionId: node.id } });
     return node;
+  }
+
+  /**
+   * Records a message from one running worker to another. The server
+   * delivers it. The edge is `derived_from`, not `yields`, so a message does
+   * not count as a result of the sender's intent.
+   */
+  addMessage(runId: string, fromIntentId: number, toIntentId: number, text: string): BoardNode {
+    const summary = text.trim();
+    if (!summary) throw new BoardError(`the message is empty`);
+    const from = this.requireNode(fromIntentId, runId, "intent");
+    if (from.status !== "running") throw new BoardError(`your intent #${fromIntentId} is ${from.status}, not running`);
+    if (toIntentId === fromIntentId) throw new BoardError(`intent #${toIntentId} is your own intent`);
+    const to = this.requireNode(toIntentId, runId, "intent");
+    if (to.status !== "running" || !to.threadId) {
+      throw new BoardError(
+        `intent #${toIntentId} is ${to.status}, so no worker can read a message. Record a fact for what you found, or a hint for the planner.`,
+      );
+    }
+    const sent = this.listNodes(runId, "message").filter((m) => Number(m.data.fromIntent) === fromIntentId).length;
+    if (sent >= MESSAGE_LIMIT) {
+      throw new BoardError(`your intent already sent ${MESSAGE_LIMIT} messages, the limit. Record a fact, or a hint for the planner.`);
+    }
+    return this.addNode({
+      runId,
+      kind: "message",
+      status: "sent",
+      summary,
+      data: { fromIntent: fromIntentId, toIntent: toIntentId },
+      origin: `intent #${fromIntentId}`,
+      parents: [{ id: fromIntentId, rel: "derived_from" }],
+    });
   }
 
   answerQuestion(questionId: number, answer: string, origin: string): { question: BoardNode; intent: BoardNode } {

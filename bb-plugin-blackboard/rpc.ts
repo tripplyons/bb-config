@@ -6,7 +6,7 @@ import { z } from "zod";
 
 const nodeView = z.object({
   id: z.number(),
-  kind: z.enum(["goal", "constraint", "intent", "fact", "hint", "question", "review", "fix"]),
+  kind: z.enum(["goal", "constraint", "intent", "fact", "hint", "question", "review", "fix", "message"]),
   status: z.string(),
   summary: z.string(),
   detail: z.string().nullable(),

@@ -6,7 +6,9 @@ The design adapts [ARTEX](https://github.com/BaaRai/ARTEX), a
 penetration-testing agent, to general work. It keeps ARTEX's ways to record
 knowledge, pass information, and judge goals, and drops the security parts.
 From the `bb-altex` skill it takes acceptance criteria, worktrees joined by
-patches, write scopes, cycles, and the reviewer.
+patches, write scopes, cycles, and the reviewer. From
+[pi-intercom](https://pi.dev/packages/pi-intercom) it takes direct questions,
+urgent updates, handovers, and worker-to-worker messages.
 
 ## The board
 
@@ -21,9 +23,10 @@ Each run has these nodes:
 - **Fact**: a result with evidence, a confidence (observed or inferred), and a
   source. A repeated fact becomes a corroboration of the first.
 - **Hint**: a lead a worker found outside its intent, or guidance from the
-  user.
-- **Question**: something a worker needs from the user. Its intent waits until
-  an answer arrives.
+  user. A worker can mark a hint urgent, which wakes the planner at once.
+- **Question**: something a worker needs from the planner or from the user.
+  Its intent waits until an answer arrives.
+- **Message**: a short note one running worker sent to another.
 - **Review**: a reviewer's verdict on one cycle, with one check per goal.
 - **Fix**: a small change the planner made in the checkout, which the next
   review must cover.
@@ -50,7 +53,8 @@ prove goals, request a review, and finish the run.
 A worker does its one intent in its own worktree. It records facts as it goes,
 reports outside leads as hints, asks questions, reports missing capabilities,
 and finishes as done, blocked, or exhausted. It cannot finish as done until it
-has recorded a fact.
+has recorded a fact, and it cannot finish as blocked or exhausted without a
+handover.
 
 A reviewer starts fresh each cycle in a clean worktree that holds the whole
 result. It returns complete or revise, with one check per goal. The board
@@ -91,12 +95,14 @@ tab reads the run that the thread belongs to and shows:
 
 - the run's status, cycle, intent budget, workspace mode, and baseline
 - each goal, with the reason the planner gave when it proved it
-- open questions, which you answer in the planner thread
+- open questions, marked as for you or for the planner. You answer yours in
+  the planner thread.
 - intents grouped as live, unmerged, done, and ended, with their paths,
-  integration errors, failed smoke checks, and a link to each thread
+  integration errors, failed smoke checks, handovers, and a link to each
+  thread
 - reviews with one check per goal and the commands the reviewer ran
-- guidance, planner fixes, constraints, the planner's todo list, and the 40
-  newest facts
+- guidance, worker messages, planner fixes, constraints, the planner's todo
+  list, and the 40 newest facts
 
 In a worker or reviewer thread, the tab marks that thread's own intent or
 review. The tab is read-only. To change a run, talk to its planner thread.
@@ -125,6 +131,35 @@ write invalidates that read, so the tab updates while the run works.
   runs.
 - A run has an intent budget and an optional deadline. After the deadline, the
   board refuses new intents.
+
+## Ideas taken from pi-intercom
+
+[pi-intercom](https://pi.dev/packages/pi-intercom) sends direct messages
+between Pi sessions. Blackboard keeps the board as the shared record and adds
+these message paths on top of it:
+
+- **Ask the planner** (`need_decision`). `blackboard_ask_planner` sends a
+  question the planner can decide from the plan and the board. The plugin
+  tells the planner at once, with the `blackboard_answer` call that replies.
+  `blackboard_ask_user` works the same way and stays for decisions only the
+  user can make. The worker ends its turn and resumes on the answer. It does
+  not block inside the tool call, because that would hold a provider turn open
+  for as long as the answer takes.
+- **Urgent hint** (`progress_update`). A worker hint with `urgent: true` wakes
+  the planner now, while the worker keeps working. An intent gets three.
+- **Handover**. A worker that finishes blocked or exhausted records the next
+  task, the state of the work, its decisions, the approaches it ruled out, and
+  the open questions. An intent dispatched with `continues: [id]` gets that
+  handover in its brief, and the saved partial patch in its worktree. An
+  intent the plugin ended has no handover, so the brief carries its report.
+- **Question reminder** (ask timeout). A question open for 10 minutes sends
+  the planner one reminder. The setting changes the time, and 0 turns it off.
+  The clock survives a plugin reload.
+- **Worker messages** (`send`). `blackboard_message` sends a note to the worker
+  of another running intent and records it on the board, where the planner
+  reads it. It is send-only: a blocking ask between two workers could leave
+  both waiting on each other. A message is a report, not an instruction, and
+  only the planner changes an intent. An intent gets ten.
 
 ## Ideas taken from bb-altex
 

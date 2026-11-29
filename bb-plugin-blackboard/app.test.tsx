@@ -22,7 +22,15 @@ function view(): BoardView {
     data: { files: ["src/build/bundle.ts"], integrationError: "patch does not apply: src/build/bundle.ts" },
   });
   const done = node("intent", "Measure the build", { status: "done", data: { report: "Type checking takes 9s." } });
-  const question = node("question", "May I upgrade TypeScript?", { origin: "intent #3", data: { intentId: 3 } });
+  const question = node("question", "May I upgrade TypeScript?", { origin: "intent #3", data: { intentId: 3, audience: "user" } });
+  const forPlanner = node("question", "Is the CI config in scope?", { origin: "intent #3", data: { intentId: 3, audience: "planner" } });
+  const exhausted = node("intent", "Port the parser", {
+    status: "exhausted",
+    data: { report: "Half ported.", handover: { nextTask: "Port parseBlock", state: "parseInline is done." } },
+  });
+  const continuing = node("intent", "Finish porting the parser", { status: "queued", data: { continues: [exhausted.id] } });
+  const urgent = node("hint", "The cache step is never reached", { status: "active", origin: "intent #3", data: { intentId: 3, urgent: true } });
+  const message = node("message", "Keep the route name GET /v2/items", { status: "sent", origin: "intent #3", data: { fromIntent: 3, toIntent: 4 } });
   const review = node("review", "Cycle 1 review", {
     status: "revise",
     threadId: "thr_4",
@@ -65,7 +73,7 @@ function view(): BoardView {
         reviewer: { provider: null, model: null, reasoningLevel: null },
       },
     },
-    nodes: [goal, open, running, unmerged, done, question, review],
+    nodes: [goal, open, running, unmerged, done, question, forPlanner, exhausted, continuing, urgent, message, review],
     facts: [fact],
     factCount: 1,
   };
@@ -92,13 +100,21 @@ describe("Board tab", () => {
     expect(slot.getByText("6.2s < 10s")).toBeTruthy();
     expect(slot.getByText(/works on the highlighted intent/)).toBeTruthy();
     expect(slot.getByText("Worktrees from 0123456")).toBeTruthy();
-    expect(slot.getByText("3 of 30 used, 3 at once")).toBeTruthy();
+    expect(slot.getByText("5 of 30 used, 3 at once")).toBeTruthy();
     expect(slot.getByText("glm-5.3-flash (acp-opencode)")).toBeTruthy();
     expect(slot.getByText("Planner's provider default")).toBeTruthy();
     expect(slot.getByText("Enable incremental builds")).toBeTruthy();
     // Errors from the server are capitalized for display.
     expect(slot.getByText("Patch does not apply: src/build/bundle.ts")).toBeTruthy();
     expect(slot.getByText("May I upgrade TypeScript?")).toBeTruthy();
+    // A question names who answers it.
+    expect(slot.getByText("Answer it in the planner thread.")).toBeTruthy();
+    expect(slot.getByText("The planner answers this one.")).toBeTruthy();
+    expect(slot.getByText("Handover, next task: Port parseBlock")).toBeTruthy();
+    expect(slot.getByText("Continues #8")).toBeTruthy();
+    expect(slot.getByText("Intent #3, urgent")).toBeTruthy();
+    expect(slot.getByText("Keep the route name GET /v2/items")).toBeTruthy();
+    expect(slot.getByText("Intent #3 to #4")).toBeTruthy();
     expect(slot.getByText("CI fails on the cache step.")).toBeTruthy();
     expect(slot.getByText(/time pnpm build → 0/)).toBeTruthy();
     expect(slot.getByText("Type checking takes 9s of 12s")).toBeTruthy();

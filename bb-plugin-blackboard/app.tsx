@@ -267,6 +267,8 @@ function IntentDetails({ intent }: { intent: NodeView }) {
   const deps = numbers(d.dependsOn);
   const paths = strings(d.files).length ? strings(d.files) : strings(d.writes);
   const live = ["running", "waiting", "queued"].includes(intent.status);
+  const continues = numbers(d.continues);
+  const handover = d.handover as { nextTask?: unknown } | undefined;
   return (
     <>
       {paths.length > 0 && (
@@ -276,7 +278,9 @@ function IntentDetails({ intent }: { intent: NodeView }) {
         </Muted>
       )}
       {intent.status === "queued" && deps.length > 0 && <Muted>Starts after {deps.map((x) => `#${x}`).join(", ")}</Muted>}
+      {continues.length > 0 && <Muted>Continues {continues.map((x) => `#${x}`).join(", ")}</Muted>}
       {!live && str(d.report) && <Muted>{str(d.report)!.slice(0, 220)}</Muted>}
+      {!live && str(handover?.nextTask) && <Muted>Handover, next task: {str(handover?.nextTask)!.slice(0, 220)}</Muted>}
       {str(d.integrationError) && <Muted tone="bad">{cap(str(d.integrationError)!)}</Muted>}
       {str(d.error) && <Muted tone="bad">{cap(str(d.error)!)}</Muted>}
       {smoke?.status === "failed" && (
@@ -397,8 +401,13 @@ function Questions({ questions }: { questions: NodeView[] }) {
             tooltip={`Question #${q.id} from ${q.origin.replace(/^intent/, "Intent")}`}
             mark={<Dot status={q.status} />}
             title={q.summary}
+            trailing={q.data.audience === "planner" ? "For the planner" : "For you"}
             details={
-              q.status === "open" ? <Muted>Answer it in the planner thread.</Muted> : str(q.data.answer) ? <Muted>Answer: {str(q.data.answer)}</Muted> : null
+              q.status === "open" ? (
+                <Muted>{q.data.audience === "planner" ? "The planner answers this one." : "Answer it in the planner thread."}</Muted>
+              ) : str(q.data.answer) ? (
+                <Muted>Answer: {str(q.data.answer)}</Muted>
+              ) : null
             }
           />
         ))}
@@ -447,7 +456,12 @@ export function BoardTab({ threadId }: { threadId: string }) {
       <Goals goals={goals} />
       <Intents intents={of("intent")} highlight={data.nodeId} />
       <Reviews reviews={of("review")} goals={goals} highlight={data.nodeId} />
-      <CompactList label="Guidance" items={newestFirst("hint")} context={(n) => cap(n.origin)} />
+      <CompactList label="Guidance" items={newestFirst("hint")} context={(n) => `${cap(n.origin)}${n.data.urgent === true ? ", urgent" : ""}`} />
+      <CompactList
+        label="Worker messages"
+        items={newestFirst("message")}
+        context={(n) => `Intent #${num(n.data.fromIntent) ?? "?"} to #${num(n.data.toIntent) ?? "?"}${n.status === "failed" ? ", not delivered" : ""}`}
+      />
       <CompactList label="Planner fixes" items={newestFirst("fix")} context={(n) => strings(n.data.files).join(", ")} />
       <CompactList
         label="Constraints"

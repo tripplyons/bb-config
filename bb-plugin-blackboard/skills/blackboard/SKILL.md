@@ -9,7 +9,8 @@ A run has one planner thread, many worker threads, and one reviewer thread per
 cycle. The planner records goals (acceptance criteria) and constraints,
 dispatches intents, and proves goals with evidence. Each intent becomes one
 worker thread in its own worktree. Workers record facts and hints on the shared
-board, ask the user questions, and report the capabilities they lacked. The
+board, ask the planner or the user questions, send each other short messages,
+and report the capabilities they lacked. The
 plugin moves each worker's changes into the planner's checkout as a patch. A
 fresh reviewer then judges the whole result against each goal. A revise verdict
 starts the next cycle. Lessons from finished runs reach later runs in the same
@@ -83,12 +84,34 @@ fields above. `--skip-review` lets the planner complete without a reviewer.
   checkout, whole or not at all.
 - A patch that does not apply leaves the intent `unmerged`. The planner
   retries with `blackboard_integrate`, dispatches a resolver with
-  `resolves: [<id>]`, or stops it. A resolver also continues an exhausted
-  intent's partial work.
+  `resolves: [<id>]`, or stops it.
+- A worker that finishes blocked or exhausted must record a handover: the next
+  task, the state of the work, its decisions, the approaches it ruled out, and
+  the open questions. The planner continues such an intent with
+  `continues: [<id>]`. The new worker gets the handover in its brief and the
+  saved partial changes in its worktree.
 - Nobody commits. The result stays as uncommitted changes in the checkout for
   the user to review.
 - If the checkout is not a git repository, workers share it instead, and no
   patches move.
+
+## How agents talk
+
+The board is the shared record. These paths carry what cannot wait for the
+planner's next wake:
+
+- `blackboard_ask_planner` asks the planner a question it can decide from the
+  plan and the board. `blackboard_ask_user` asks what only the user can decide
+  or supply. Either way the plugin tells the planner at once, the worker's
+  intent waits, and `blackboard_answer` resumes it. The planner passes a user
+  question on to the user.
+- A question open for 10 minutes sends the planner one reminder.
+- `blackboard_hint` with `urgent: true` wakes the planner now. A worker uses it
+  for a discovery that changes the plan, at most three times per intent.
+- `blackboard_message` sends a note from one running worker to another, at
+  most ten per intent. The sender does not wait for a reply. The message is a
+  report, not an instruction: it cannot change the other intent or its paths.
+  The planner sees each message in the overview.
 
 ## Steer a run as the user
 
@@ -116,8 +139,9 @@ user whether to continue, change the goal, or stop.
 ## Read a run
 
 Each planner, worker, and reviewer thread has a Board tab in its side panel. It
-shows the run's goals, intents, reviews, questions, guidance, and newest facts,
-and updates as the board changes. It is read-only.
+shows the run's goals, intents, reviews, questions, guidance, worker messages,
+and newest facts, and updates as the board changes. It marks each question as
+for the user or for the planner. It is read-only.
 
 | Command | Output |
 | --- | --- |
@@ -152,6 +176,8 @@ Set these in bb's plugin settings for Blackboard:
 - Lessons shown to later runs: off, shadow (log what would be shown), adopted
   only, or adopted and candidate.
 - Nudge a stalled planner: one reminder per board state when nothing is moving.
+- Minutes before the planner is reminded of an open question (10). 0 turns the
+  reminder off.
 
 ## Limits
 
@@ -164,4 +190,7 @@ Set these in bb's plugin settings for Blackboard:
   input. A reviewer's passing check records such a fact.
 - A worker that ends its turn without `blackboard_finish_intent` gets one
   reminder. The second time, it is recorded as exhausted and its partial
-  changes are saved for a resolver.
+  changes are saved. Such an intent has no handover, so the worker that
+  continues it gets its report instead.
+- Workers cannot ask each other blocking questions. A worker that needs a
+  decision asks the planner.
