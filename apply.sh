@@ -3,7 +3,8 @@
 set -eu
 cd "$(dirname "$0")"
 
-# Plugins: install missing ones and match enabled state
+# Plugins: install missing ones, match enabled state, rebuild and reload
+# local ones whose build changed, and update git, npm, and catalog ones
 ./scripts/plugins.py apply
 
 # General, experiment, UI, keyboard and custom-instruction settings
