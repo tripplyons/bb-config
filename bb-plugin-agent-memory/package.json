@@ -1,0 +1,27 @@
+{
+  "name": "bb-plugin-agent-memory",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Gives bb agents the memory skill for persistent cross-session notes in ~/.agents/memory/.",
+  "engines": {
+    "bb": ">=0.50",
+    "bbPluginSdk": ">=0.6.157"
+  },
+  "bb": {
+    "name": "Agent Memory",
+    "description": "Gives agents the memory skill, which reads, writes, and consolidates persistent cross-session notes in ~/.agents/memory/.",
+    "branding": {
+      "icon": "Brain"
+    },
+    "server": "./server.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "build": "bb plugin build"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.157",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0"
+  }
+}

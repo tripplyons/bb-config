@@ -7,6 +7,10 @@
     "source": "builtin:agent-annotations",
     "enabled": true
   },
+  "agent-memory": {
+    "source": "path:/Users/tripp/projects/bb-config/bb-plugin-agent-memory",
+    "enabled": true
+  },
   "ask-user-question": {
     "source": "builtin:ask-user-question",
     "enabled": true
