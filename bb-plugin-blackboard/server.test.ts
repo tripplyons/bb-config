@@ -23,7 +23,7 @@ type Spawn = {
 };
 type Send = { threadId: string; mode: string; input: Array<{ text: string }> };
 type Retry = { threadId: string; reason?: string };
-type ThreadEventStub = { type: string; data: Record<string, unknown> };
+type ThreadEventStub = { type: string; data: Record<string, unknown>; seq?: number; id?: string; createdAt?: number };
 
 function text(result: unknown): string {
   if (typeof result === "string") return result;
@@ -75,7 +75,8 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
   const paths = new Map<string, string>([["env_1", checkout]]);
   const threadEvents = new Map<string, ThreadEventStub[]>();
   const threadOutputs = new Map<string, string | null>();
-  const { bb, harness } = createFakePluginHost({
+  const threadStates = new Map<string, Record<string, unknown>>();
+  const initialHost = createFakePluginHost({
     pluginId: "blackboard",
     agentSkillIds: ["blackboard"],
     settings: opts.settings ?? {},
@@ -83,8 +84,14 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
       threads: {
         get: async ({ threadId }: { threadId: string }) =>
           threadId.startsWith("thr_elsewhere")
-            ? makeThreadResponse({ id: threadId, projectId: "proj_other", environmentId: "env_other", providerId: "codex" })
-            : makeThreadResponse({ id: threadId, projectId: "proj_1", environmentId: envOf.get(threadId) ?? "env_1", providerId: "claude-code" }),
+            ? makeThreadResponse({ id: threadId, projectId: "proj_other", environmentId: "env_other", providerId: "codex", ...(threadStates.get(threadId) ?? {}) })
+            : makeThreadResponse({
+                id: threadId,
+                projectId: "proj_1",
+                environmentId: envOf.get(threadId) ?? "env_1",
+                providerId: "claude-code",
+                ...(threadStates.get(threadId) ?? {}),
+              }),
         spawn: async (input: Spawn) => {
           next += 1;
           const id = `thr_${next}`;
@@ -147,30 +154,42 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
       },
     } as never,
   });
-  await plugin(bb);
+  let current = initialHost;
+  await plugin(current.bb);
   const call = (name: string, input: unknown, threadId: string) =>
-    harness.behavior.callAgentTool(name, input, { threadId, projectId: "proj_1" });
+    current.harness.behavior.callAgentTool(name, input, { threadId, projectId: "proj_1" });
   const configure = (threadId: string) =>
-    harness.behavior.resolveAgentConfiguration(
+    current.harness.behavior.resolveAgentConfiguration(
       makePluginAgentConfigurationContext({
         thread: { id: threadId },
         pluginMetadata: (metadata.get(threadId) as never) ?? null,
       }),
     );
   const worktree = (threadId: string) => paths.get(envOf.get(threadId) ?? "")!;
+  const active = (threadId: string, threadPatch: Record<string, unknown> = {}) =>
+    current.harness.behavior.emitThreadEvent("thread.active", {
+      thread: makeThreadResponse({ id: threadId, status: "active", ...threadPatch }),
+    } as never);
   const idle = (threadId: string, lastAssistantText = "", threadPatch: Record<string, unknown> = {}) =>
-    harness.behavior.emitThreadEvent("thread.idle", {
+    current.harness.behavior.emitThreadEvent("thread.idle", {
       thread: makeThreadResponse({ id: threadId, ...threadPatch }),
       lastAssistantText,
     } as never);
   const fail = (threadId: string, error?: string | null) =>
-    harness.behavior.emitThreadEvent("thread.failed", {
+    current.harness.behavior.emitThreadEvent("thread.failed", {
       thread: makeThreadResponse({ id: threadId }),
       error,
     } as never);
+  const reload = async () => {
+    current = await current.harness.lifecycle.reload(plugin);
+  };
   return {
-    bb,
-    harness,
+    get bb() {
+      return current.bb;
+    },
+    get harness() {
+      return current.harness;
+    },
     call,
     configure,
     spawns,
@@ -179,10 +198,13 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
     stops,
     archived,
     worktree,
+    active,
     idle,
     fail,
+    reload,
     threadEvents,
     threadOutputs,
+    threadStates,
     checkout,
   };
 }
@@ -470,31 +492,37 @@ describe("blackboard in a shared checkout", () => {
   });
 
   it("reminds an idle worker up to 3 times before exhausting; a failed thread is blocked and notifies the planner", async () => {
-    const t = await setup();
-    const planner = await startRun(t, { parallel: 1 });
-    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
-    await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
-    expect(t.spawns).toHaveLength(2);
-
-    for (let i = 0; i < 3; i += 1) {
-      await t.idle("thr_2", "I got halfway.");
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t, { parallel: 1 });
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
       expect(t.spawns).toHaveLength(2);
-      expect(t.sends.at(-1)!.threadId).toBe("thr_2");
-      expect(t.sends.at(-1)!.mode).toBe("steer-if-active");
-      expect(t.sends.at(-1)!.input[0]!.text).toMatch(/blackboard_finish_intent/);
+
+      for (let i = 0; i < 3; i += 1) {
+        await t.idle("thr_2", "I got halfway.");
+        expect(t.spawns).toHaveLength(2);
+        expect(t.sends.at(-1)!.threadId).toBe("thr_2");
+        expect(t.sends.at(-1)!.mode).toBe("steer-if-active");
+        expect(t.sends.at(-1)!.input[0]!.text).toMatch(/blackboard_finish_intent/);
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+
+      await t.idle("thr_2", "I got halfway.");
+      expect(t.spawns).toHaveLength(3);
+      const output = text(await t.call("blackboard_worker_output", { intentId: intentId(text(await t.call("blackboard_overview", {}, planner)), "First") }, planner));
+      expect(output).toContain("[exhausted]");
+      expect(output).toContain("I got halfway.");
+
+      await t.fail("thr_3", "boom");
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/blocked/);
+      const plannerNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
+      expect(plannerNotice?.mode).toBe("steer-if-active");
+      expect(plannerNotice?.input[0]!.text).toMatch(/failed.*boom/i);
+    } finally {
+      vi.useRealTimers();
     }
-
-    await t.idle("thr_2", "I got halfway.");
-    expect(t.spawns).toHaveLength(3);
-    const output = text(await t.call("blackboard_worker_output", { intentId: intentId(text(await t.call("blackboard_overview", {}, planner)), "First") }, planner));
-    expect(output).toContain("[exhausted]");
-    expect(output).toContain("I got halfway.");
-
-    await t.fail("thr_3", "boom");
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/blocked/);
-    const plannerNotice = t.sends.filter((s) => s.threadId === planner).at(-1);
-    expect(plannerNotice?.mode).toBe("steer-if-active");
-    expect(plannerNotice?.input[0]!.text).toMatch(/failed.*boom/i);
   });
 
   it("always sends steer-if-active messages for notifications, answers, steers, and reminders", async () => {
@@ -742,41 +770,258 @@ describe("blackboard in a shared checkout", () => {
   });
 
   it("does not count idle reminders while a background job is still running", async () => {
-    const t = await setup();
-    const planner = await startRun(t);
-    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
-    await t.call("blackboard_dispatch", { intents: [{ summary: "Long suite" }] }, planner);
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Long suite" }] }, planner);
 
-    // Background task is running on the worker thread.
-    t.threadEvents.set("thr_2", [
-      { type: "item/started", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "running" } } },
-    ]);
-    for (let i = 0; i < 4; i += 1) {
-      await t.idle("thr_2", "Waiting for tests...");
-    }
-    // Still running (not exhausted) because background reminders did not consume RETRY_LIMIT.
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
-    expect(t.sends.at(-1)!.mode).toBe("steer-if-active");
-    expect(t.sends.at(-1)!.input[0]!.text).toMatch(/background job is still running/i);
-
-    // Once the background task completes, normal idle retries (3) apply before exhaustion.
-    t.threadEvents.set("thr_2", [
-      { type: "item/backgroundTask/completed", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "completed" } } },
-      { type: "item/started", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "running" } } },
-    ]);
-    for (let i = 0; i < 3; i += 1) {
-      await t.idle("thr_2", "Done waiting.");
+      // Background task is running on the worker thread.
+      t.threadEvents.set("thr_2", [
+        { type: "item/started", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "running" } } },
+      ]);
+      for (let i = 0; i < 4; i += 1) {
+        await t.idle("thr_2", "Waiting for tests...");
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      // Still running (not exhausted) because background reminders did not consume RETRY_LIMIT.
       expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
-    }
-    await t.idle("thr_2", "Still forgot.");
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[exhausted/);
+      expect(t.sends.at(-1)!.mode).toBe("steer-if-active");
+      expect(t.sends.at(-1)!.input[0]!.text).toMatch(/background job is still running/i);
 
-    // Same for a reviewer with an active background agent/command.
-    await t.call("blackboard_request_review", {}, planner);
-    for (let i = 0; i < 4; i += 1) {
-      await t.idle("thr_3", "Waiting for suite...", { activeBackgroundAgentCount: 1 });
+      // Once the background task completes, normal idle retries (3) apply before exhaustion.
+      t.threadEvents.set("thr_2", [
+        { type: "item/backgroundTask/completed", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "completed" } } },
+        { type: "item/started", data: { item: { id: "bg_1", type: "backgroundTask", taskStatus: "running" } } },
+      ]);
+      for (let i = 0; i < 3; i += 1) {
+        await t.idle("thr_2", "Done waiting.");
+        expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running/);
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      await t.idle("thr_2", "Still forgot.");
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[exhausted/);
+
+      // Same for a reviewer with an active background agent/command.
+      await t.call("blackboard_request_review", {}, planner);
+      for (let i = 0; i < 4; i += 1) {
+        await t.idle("thr_3", "Waiting for suite...", { activeBackgroundAgentCount: 1 });
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running\] Review of cycle 1/);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running\] Review of cycle 1/);
+  });
+
+  it("does not remind, exhaust, or archive a manually stopped worker, reviewer, or planner", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Long test run" }] }, planner);
+      const worker = "thr_2";
+      const workerId = intentId(text(await t.call("blackboard_overview", {}, planner)), "Long test run");
+
+      // Exact event sequence observed on run r7 threads thr_ds7t35hc97 and thr_4hk7xcgb87.
+      t.threadEvents.set(worker, [
+        { seq: 63, createdAt: 1795890614900, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 62, createdAt: 1795890614889, type: "system/thread/interrupted", data: { reason: "manual-stop" } },
+        { seq: 57, createdAt: 1795890611995, type: "turn/started", data: {} },
+      ]);
+
+      // Repeated idle events for the same manual stop must not remind, consume retries, exhaust, or archive.
+      for (let i = 0; i < 4; i += 1) {
+        await t.idle(worker, "Mid-task output");
+      }
+      expect(t.sends.filter((s) => s.threadId === worker)).toHaveLength(0);
+      expect(t.archived).toEqual([]);
+      const plannerNotices = t.sends.filter((s) => s.threadId === planner);
+      expect(plannerNotices).toHaveLength(1);
+      expect(plannerNotices[0]!.input[0]!.text).toContain(`[Blackboard] The worker of intent #${workerId} was stopped manually mid-turn`);
+
+      const workerNodeText = text(await t.call("blackboard_node", { id: workerId }, planner));
+      expect(workerNodeText).toContain("[running]");
+      expect(workerNodeText).toContain('"interruptedAt": 1795890614889');
+      expect(workerNodeText).not.toContain('"retries"');
+
+      // After the worker resumes and later finishes a turn normally without blackboard_finish_intent,
+      // the full RETRY_LIMIT (3) reminders still apply before exhaustion and archiving.
+      await t.active(worker);
+      t.threadEvents.set(worker, [
+        { seq: 75, createdAt: 1795890700000, type: "turn/completed", data: { status: "completed" } },
+        { seq: 70, createdAt: 1795890650000, type: "turn/started", data: {} },
+        { seq: 63, createdAt: 1795890614900, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 62, createdAt: 1795890614889, type: "system/thread/interrupted", data: { reason: "manual-stop" } },
+      ]);
+      for (let i = 0; i < 3; i += 1) {
+        await t.idle(worker, "Forgot to finish.");
+        expect(t.sends.filter((s) => s.threadId === worker)).toHaveLength(i + 1);
+        expect(t.archived).toEqual([]);
+        await vi.advanceTimersByTimeAsync(15_000);
+      }
+      await t.idle(worker, "Still forgot.");
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[exhausted/);
+      expect(t.archived).toEqual([worker]);
+
+      // Manually stopped planner does not receive a stall nudge.
+      const plannerSendsBefore = t.sends.filter((s) => s.threadId === planner).length;
+      t.threadEvents.set(planner, [
+        { seq: 21, createdAt: 1795890800000, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 20, createdAt: 1795890799990, type: "system/thread/interrupted", data: { reason: "manual-stop" } },
+      ]);
+      await t.idle(planner);
+      expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(plannerSendsBefore);
+
+      // Once the planner runs again and ends normally, the stall nudge works as expected.
+      await t.active(planner);
+      t.threadEvents.set(planner, [
+        { seq: 31, createdAt: 1795890850000, type: "turn/completed", data: { status: "completed" } },
+        { seq: 30, createdAt: 1795890820000, type: "turn/started", data: {} },
+      ]);
+      await t.idle(planner);
+      expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(plannerSendsBefore + 1);
+
+      // Manually stopped reviewer stays running, is not archived, gets no reminder, and notifies the planner once.
+      await t.call("blackboard_request_review", {}, planner);
+      const reviewer = "thr_3";
+      t.threadEvents.set(reviewer, [
+        { seq: 11, createdAt: 1795890900000, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 10, createdAt: 1795890899990, type: "system/thread/interrupted", data: { reason: "manual-stop" } },
+      ]);
+      const plannerSendsBeforeReview = t.sends.filter((s) => s.threadId === planner).length;
+      await t.idle(reviewer);
+      await t.idle(reviewer);
+      expect(t.sends.filter((s) => s.threadId === reviewer)).toHaveLength(0);
+      expect(t.archived).toEqual([worker]);
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running\] Review of cycle 1/);
+      const reviewNotices = t.sends.filter((s) => s.threadId === planner).slice(plannerSendsBeforeReview);
+      expect(reviewNotices).toHaveLength(1);
+      expect(reviewNotices[0]!.input[0]!.text).toMatch(/The reviewer of review #\d+ .*was stopped manually mid-turn/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats rapid back-to-back reminder idles as interrupted instead of exhausting", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Rapidly stopped worker" }] }, planner);
+      const worker = "thr_2";
+      const workerId = intentId(text(await t.call("blackboard_overview", {}, planner)), "Rapidly stopped worker");
+
+      // Even without explicit system/thread/interrupted events, turns ending immediately after reminders
+      // in a short window must trip the rapid-idle guard instead of exhausting the intent.
+      await t.idle(worker);
+      await vi.advanceTimersByTimeAsync(3_000);
+      await t.idle(worker);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await t.idle(worker);
+
+      expect(t.archived).toEqual([]);
+      const nodeText = text(await t.call("blackboard_node", { id: workerId }, planner));
+      expect(nodeText).toContain("[running]");
+      expect(nodeText).toContain('"interruptedReason": "rapid-idle"');
+      expect(nodeText).toContain('"retries": 0');
+      expect(t.sends.filter((s) => s.threadId === worker)).toHaveLength(2);
+      expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resumes interrupted live intents and reviews once after a restart, and never resumes canceled runs", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t);
+      await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Worker interrupted before reload" }, { summary: "Worker still active" }] }, planner);
+      const interruptedWorker = "thr_2";
+      const activeWorker = "thr_3";
+
+      // Worker 1 was stopped before reload; worker 2 is still actively running.
+      t.threadEvents.set(interruptedWorker, [
+        { seq: 41, createdAt: 1795890600010, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 40, createdAt: 1795890600000, type: "system/thread/interrupted", data: { reason: "manual-stop" } },
+      ]);
+      t.threadStates.set(activeWorker, { status: "active", runtime: { displayStatus: "active" } });
+
+      await t.idle(interruptedWorker);
+      expect(t.sends.filter((s) => s.threadId === interruptedWorker)).toHaveLength(0);
+
+      // Simulate plugin reload / bb restart.
+      await t.reload();
+      // Must wait a short delay before resuming.
+      expect(t.sends.filter((s) => s.threadId === interruptedWorker)).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(t.sends.filter((s) => s.threadId === interruptedWorker)).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(1);
+      const workerResumes = t.sends.filter((s) => s.threadId === interruptedWorker);
+      expect(workerResumes).toHaveLength(1);
+      expect(workerResumes[0]!.mode).toBe("steer-if-active");
+      expect(workerResumes[0]!.input[0]!.text).toMatch(/interrupted by a restart/i);
+      expect(t.sends.filter((s) => s.threadId === activeWorker)).toHaveLength(0);
+
+      // Reloading a second time before the worker starts a new turn must NOT resume the same interruption again.
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.sends.filter((s) => s.threadId === interruptedWorker)).toHaveLength(1);
+
+      // Also handle a crash/restart where thread.idle never fired before reload,
+      // and the interruption is discovered from the thread's event log on startup.
+      await t.active(interruptedWorker);
+      t.threadEvents.set(interruptedWorker, [
+        { seq: 81, createdAt: 1795890700010, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 80, createdAt: 1795890700000, type: "system/thread/interrupted", data: { reason: "host-daemon-restarted" } },
+      ]);
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(t.sends.filter((s) => s.threadId === interruptedWorker)).toHaveLength(2);
+
+      // Also resume an interrupted live review once on restart.
+      await t.call("blackboard_record_fact", { facts: [observed("Work done")] }, interruptedWorker);
+      await t.call("blackboard_finish_intent", { status: "done", summary: "Done" }, interruptedWorker);
+      await t.call("blackboard_record_fact", { facts: [observed("Second done")] }, activeWorker);
+      await t.call("blackboard_finish_intent", { status: "done", summary: "Second done" }, activeWorker);
+      await t.call("blackboard_request_review", {}, planner);
+      const reviewer = "thr_4";
+      t.threadEvents.set(reviewer, [
+        { seq: 11, createdAt: 1795890750010, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 10, createdAt: 1795890750000, type: "system/thread/interrupted", data: { reason: "manual-stop" } },
+      ]);
+      await t.idle(reviewer);
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(3_000);
+      const reviewResumes = t.sends.filter((s) => s.threadId === reviewer);
+      expect(reviewResumes).toHaveLength(1);
+      expect(reviewResumes[0]!.input[0]!.text).toMatch(/interrupted by a restart/i);
+      // Reloading again does not resume the same review interruption a second time.
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.sends.filter((s) => s.threadId === reviewer)).toHaveLength(1);
+
+      // A canceled run must never be resumed on restart.
+      await t.active(reviewer);
+      t.threadEvents.set(reviewer, [
+        { seq: 21, createdAt: 1795890800010, type: "turn/completed", data: { status: "interrupted" } },
+        { seq: 20, createdAt: 1795890800000, type: "system/thread/interrupted", data: { reason: "manual-stop" } },
+      ]);
+      await t.idle(reviewer);
+      await t.harness.behavior.runCli(["cancel", "r1"], {});
+      const sendsBeforeCancelReload = t.sends.length;
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(t.sends).toHaveLength(sendsBeforeCancelReload);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("respects explicit check: false and does not treat intents with writes as checks by wording alone", async () => {

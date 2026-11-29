@@ -99,6 +99,9 @@ function intentLine(board: Board, intent: BoardNode, now: number, withReport: bo
   if (intent.status === "running" || intent.status === "waiting") {
     bits.push(`${threadRef(intent.threadId)}, ${ago(Number(intent.data.startedAt ?? intent.updatedAt), now)}`);
   }
+  if (intent.status === "running" && intent.data.interruptedAt) {
+    bits.push(`interrupted${intent.data.interruptedReason ? ` (${String(intent.data.interruptedReason)})` : ""}`);
+  }
   if (intent.status === "waiting" && intent.data.questionId) bits.push(`waiting on question #${String(intent.data.questionId)}`);
   const yields = board
     .children(intent.id)
@@ -117,7 +120,13 @@ function intentLine(board: Board, intent: BoardNode, now: number, withReport: bo
 }
 
 function reviewBlock(board: Board, review: BoardNode): string[] {
-  const out = [`- #${review.id} [${review.status}] ${oneLine(review.summary, 400)}${review.threadId ? ` ${threadRef(review.threadId)}` : ""}`];
+  const interrupted =
+    review.status === "running" && review.data.interruptedAt
+      ? ` (interrupted${review.data.interruptedReason ? `: ${String(review.data.interruptedReason)}` : ""})`
+      : "";
+  const out = [
+    `- #${review.id} [${review.status}] ${oneLine(review.summary, 400)}${review.threadId ? ` ${threadRef(review.threadId)}` : ""}${interrupted}`,
+  ];
   const checks = (review.data.checks as ReviewCheck[] | undefined) ?? [];
   const goals = board.listNodes(review.runId, "goal");
   checks.forEach((c, i) => {

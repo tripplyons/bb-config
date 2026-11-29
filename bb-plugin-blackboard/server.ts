@@ -294,12 +294,15 @@ export default async function plugin(bb: BbPluginApi) {
 
   // Board writes come from tools, events, the CLI, and background smoke
   // checks. Collect the runs they touch and refresh the app's reads once.
+  let disposed = false;
   const touched = new Set<string>();
   let flush: ReturnType<typeof setTimeout> | null = null;
   board.onChange = (runId) => {
+    if (disposed) return;
     touched.add(runId);
     flush ??= setTimeout(() => {
       flush = null;
+      if (disposed) return;
       const tags = [...touched].map((id) => `run:${id}`);
       touched.clear();
       bb.rpc.experimental_invalidate([...tags, "membership"]);
@@ -691,6 +694,8 @@ export default async function plugin(bb: BbPluginApi) {
   async function archiveChildThread(node: BoardNode): Promise<void> {
     const fresh = board.getNode(node.id) ?? node;
     if (!fresh.threadId || fresh.data.archived) return;
+    if (fresh.kind === "intent" && (LIVE_INTENT as readonly string[]).includes(fresh.status)) return;
+    if (fresh.kind === "review" && fresh.status === "running") return;
     try {
       await bb.sdk.threads.archive({ threadId: fresh.threadId });
       board.updateNode(fresh.id, { data: { archived: true } });
@@ -701,6 +706,8 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function stopLiveWork(run: Run, reason: string): Promise<number> {
     cancelPendingRetriesForRun(run.id);
+    cancelPendingResumesForRun(run.id);
+    await clearPlannerInterruption(run.id);
     let stopped = 0;
     for (const intent of board.listNodes(run.id, "intent", { statuses: [...LIVE_INTENT, "unmerged"] })) {
       if (intent.status === "queued") {
@@ -708,12 +715,20 @@ export default async function plugin(bb: BbPluginApi) {
         continue;
       }
       if (intent.threadId && intent.status !== "unmerged") {
+        stoppingThreads.add(intent.threadId);
         try {
-          await bb.sdk.threads.stop({ threadId: intent.threadId });
-        } catch (error) {
-          bb.log.warn(`could not stop ${intent.threadId}: ${message(error)}`);
+          try {
+            await bb.sdk.threads.stop({ threadId: intent.threadId });
+          } catch (error) {
+            bb.log.warn(`could not stop ${intent.threadId}: ${message(error)}`);
+          }
+          stopped += 1;
+          const finished = board.finishIntent(intent.id, { status: "stopped", summary: "", origin: "blackboard", error: reason });
+          await archiveChildThread(finished);
+        } finally {
+          stoppingThreads.delete(intent.threadId);
         }
-        stopped += 1;
+        continue;
       }
       const finished = board.finishIntent(intent.id, { status: "stopped", summary: "", origin: "blackboard", error: reason });
       await archiveChildThread(finished);
@@ -721,15 +736,23 @@ export default async function plugin(bb: BbPluginApi) {
     const review = board.liveReview(run.id);
     if (review) {
       if (review.threadId) {
+        stoppingThreads.add(review.threadId);
         try {
-          await bb.sdk.threads.stop({ threadId: review.threadId });
-          stopped += 1;
-        } catch {
-          // The reviewer may already be idle.
+          try {
+            await bb.sdk.threads.stop({ threadId: review.threadId });
+            stopped += 1;
+          } catch {
+            // The reviewer may already be idle.
+          }
+          const failed = board.failReview(review.id, reason);
+          await archiveChildThread(failed);
+        } finally {
+          stoppingThreads.delete(review.threadId);
         }
+      } else {
+        const failed = board.failReview(review.id, reason);
+        await archiveChildThread(failed);
       }
-      const failed = board.failReview(review.id, reason);
-      await archiveChildThread(failed);
     }
     for (const q of board.listNodes(run.id, "question", { statuses: ["open"] })) {
       board.updateNode(q.id, { status: "answered", data: { answer: null, closed: reason } });
@@ -1272,7 +1295,18 @@ export default async function plugin(bb: BbPluginApi) {
       if (intent.status !== "running" || !intent.threadId) throw new BoardError(`intent #${intent.id} is ${intent.status}, not running`);
       await sendText(intent.threadId, `[Blackboard] Course correction from the planner:\n${params.message}`, "steer-if-active");
       const steers = (intent.data.steers as unknown[] | undefined) ?? [];
-      board.updateNode(intent.id, { data: { steers: [...steers, { message: params.message, at: Date.now() }] } });
+      const now = Date.now();
+      board.updateNode(intent.id, {
+        data: {
+          steers: [...steers, { message: params.message, at: now }],
+          ...(typeof intent.data.interruptedAt === "number"
+            ? {
+                interruptedResumedAt: Math.max(now, intent.data.interruptedAt),
+                interruptedResumedKey: intent.data.interruptedKey ?? null,
+              }
+            : {}),
+        },
+      });
       return `Sent to the worker of intent #${intent.id}.`;
     },
   });
@@ -1290,13 +1324,28 @@ export default async function plugin(bb: BbPluginApi) {
         throw new BoardError(`intent #${intent.id} already finished as ${intent.status}`);
       }
       cancelPendingRetry(intent.id);
+      if (intent.threadId) cancelPendingResume(intent.threadId);
       if (intent.threadId && intent.status !== "unmerged") {
+        stoppingThreads.add(intent.threadId);
         try {
-          await bb.sdk.threads.stop({ threadId: intent.threadId });
-        } catch (error) {
-          bb.log.warn(`could not stop ${intent.threadId}: ${message(error)}`);
+          try {
+            await bb.sdk.threads.stop({ threadId: intent.threadId });
+          } catch (error) {
+            bb.log.warn(`could not stop ${intent.threadId}: ${message(error)}`);
+          }
+          await savePartial(run, intent);
+          const stopped = board.finishIntent(intent.id, {
+            status: "stopped",
+            summary: "",
+            origin: "planner",
+            error: `stopped by the planner: ${params.reason}`,
+          });
+          await archiveChildThread(stopped);
+        } finally {
+          stoppingThreads.delete(intent.threadId);
         }
-        await savePartial(run, intent);
+        await pump(run.id);
+        return `Intent #${intent.id} stopped.`;
       }
       const stopped = board.finishIntent(intent.id, {
         status: "stopped",
@@ -1740,6 +1789,11 @@ export default async function plugin(bb: BbPluginApi) {
 
   const RETRY_LIMIT = 3;
   const BG_RETRY_LIMIT = 10;
+  const STARTUP_RESUME_DELAY_MS = 3_000;
+  const RAPID_TURN_MS = 10_000;
+  const RAPID_WINDOW_MS = 30_000;
+  const RAPID_REMINDER_THRESHOLD = 2;
+  const INTERRUPTED_TURN_STATUSES = new Set(["interrupted", "canceled", "cancelled", "aborted"]);
   const TRANSIENT_RETRY_DELAYS_MS = [60_000] as const;
   const NETWORK_RETRY_DELAYS_MS = [60_000, 300_000, 600_000] as const;
   const TRANSIENT_ERROR_CATEGORIES = new Set(["overloaded", "connection-failed", "stream-disconnected", "internal"]);
@@ -1781,7 +1835,55 @@ export default async function plugin(bb: BbPluginApi) {
     timer: ReturnType<typeof setTimeout>;
   }
 
+  interface PendingResume {
+    runId: string;
+    threadId: string;
+    timer: ReturnType<typeof setTimeout>;
+  }
+
+  interface TurnInterruption {
+    reason: string;
+    key: string | null;
+    at: number | null;
+  }
+
+  interface PlannerInterruption {
+    interruptedAt: number;
+    interruptedReason: string;
+    interruptedKey: string | null;
+    interruptedResumedAt?: number | null;
+    interruptedResumedKey?: string | null;
+  }
+
+  interface RapidIdleState {
+    lastReminderAt: number;
+    windowStartAt: number;
+    rapidCount: number;
+    retriesBeforeBurst: number;
+    backgroundRetriesBeforeBurst: number;
+  }
+
   const pendingRetries = new Map<number, PendingRetry>();
+  const pendingResumes = new Map<string, PendingResume>();
+  const stoppingThreads = new Set<string>();
+  const resumingThreads = new Set<string>();
+  let startupTimer: ReturnType<typeof setTimeout> | null = null;
+
+  bb.onDispose(() => {
+    disposed = true;
+    if (flush) {
+      clearTimeout(flush);
+      flush = null;
+    }
+    if (startupTimer) {
+      clearTimeout(startupTimer);
+      startupTimer = null;
+    }
+    for (const pending of pendingRetries.values()) clearTimeout(pending.timer);
+    pendingRetries.clear();
+    for (const pending of pendingResumes.values()) clearTimeout(pending.timer);
+    pendingResumes.clear();
+  });
 
   function cancelPendingRetry(nodeId: number): void {
     const pending = pendingRetries.get(nodeId);
@@ -1798,6 +1900,158 @@ export default async function plugin(bb: BbPluginApi) {
     for (const [nodeId, pending] of pendingRetries) {
       if (pending.runId === runId) cancelPendingRetry(nodeId);
     }
+  }
+
+  function cancelPendingResume(threadId: string): void {
+    const pending = pendingResumes.get(threadId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingResumes.delete(threadId);
+  }
+
+  function cancelPendingResumesForRun(runId: string): void {
+    for (const [threadId, pending] of pendingResumes) {
+      if (pending.runId === runId) cancelPendingResume(threadId);
+    }
+  }
+
+  function plannerInterruptionKey(runId: string): string {
+    return `planner-interrupted:${runId}`;
+  }
+
+  async function getPlannerInterruption(runId: string): Promise<PlannerInterruption | null> {
+    if (disposed) return null;
+    try {
+      return (await bb.storage.kv.get<PlannerInterruption>(plannerInterruptionKey(runId))) ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function setPlannerInterruption(runId: string, value: PlannerInterruption): Promise<void> {
+    if (disposed) return;
+    try {
+      await bb.storage.kv.set(plannerInterruptionKey(runId), value);
+    } catch {
+      // Ignore storage errors during shutdown.
+    }
+  }
+
+  async function clearPlannerInterruption(runId: string): Promise<void> {
+    if (disposed) return;
+    try {
+      await bb.storage.kv.delete(plannerInterruptionKey(runId));
+    } catch {
+      // Ignore storage errors during shutdown.
+    }
+  }
+
+  function eventIdentity(row: unknown): { key: string | null; at: number | null } {
+    const r = row as { seq?: unknown; id?: unknown; createdAt?: unknown };
+    const at = typeof r.createdAt === "number" ? r.createdAt : null;
+    if (typeof r.seq === "number") return { key: `seq:${r.seq}`, at };
+    if (typeof r.id === "string" && r.id) return { key: `id:${r.id}`, at };
+    if (at !== null) return { key: `at:${at}`, at };
+    return { key: null, at };
+  }
+
+  async function readInterruption(threadId: string): Promise<TurnInterruption | null> {
+    if (disposed) return null;
+    try {
+      const rows = await bb.sdk.threads.events.list({
+        threadId,
+        types: ["turn/completed", "system/thread/interrupted", "turn/started", "client/turn/requested"],
+        order: "desc",
+        limit: "10",
+      });
+      let interruptedTurn: TurnInterruption | null = null;
+      for (const row of rows) {
+        if (row.type === "system/thread/interrupted") {
+          const data = row.data as { reason?: unknown } | undefined;
+          const reason = typeof data?.reason === "string" && data.reason ? data.reason : "manual-stop";
+          const { key, at } = eventIdentity(row);
+          return {
+            reason,
+            key: key ?? interruptedTurn?.key ?? null,
+            at: at ?? interruptedTurn?.at ?? null,
+          };
+        }
+        if (row.type === "turn/completed") {
+          if (interruptedTurn) return interruptedTurn;
+          const data = row.data as { status?: unknown } | undefined;
+          const status = typeof data?.status === "string" ? data.status.toLowerCase() : "";
+          if (INTERRUPTED_TURN_STATUSES.has(status)) {
+            const { key, at } = eventIdentity(row);
+            interruptedTurn = { reason: status, key, at };
+            continue;
+          }
+          return null;
+        }
+        if (row.type === "turn/started" || row.type === "client/turn/requested") {
+          return interruptedTurn;
+        }
+      }
+      return interruptedTurn;
+    } catch {
+      return null;
+    }
+  }
+
+  function isAlreadyResumed(
+    state: {
+      interruptedAt?: unknown;
+      interruptedResumedAt?: unknown;
+      interruptedResumedKey?: unknown;
+    },
+    key: string | null,
+  ): boolean {
+    const interruptedAt = typeof state.interruptedAt === "number" ? state.interruptedAt : 0;
+    const resumedAt = typeof state.interruptedResumedAt === "number" ? state.interruptedResumedAt : 0;
+    const resumedKey = typeof state.interruptedResumedKey === "string" ? state.interruptedResumedKey : null;
+    if (key && resumedKey && key === resumedKey) return true;
+    if (interruptedAt > 0 && resumedAt >= interruptedAt) return true;
+    return false;
+  }
+
+  function evaluateRapidIdle(
+    node: BoardNode,
+    now: number,
+    retries: number,
+    backgroundRetries: number,
+  ): { triggered: true; restoreRetries: number; restoreBackgroundRetries: number } | { triggered: false; nextState: RapidIdleState } {
+    const prev = node.data.rapidIdle as RapidIdleState | null | undefined;
+    const endedAtOnce = prev != null && now - prev.lastReminderAt <= RAPID_TURN_MS;
+    const withinWindow = prev != null && now - prev.windowStartAt <= RAPID_WINDOW_MS;
+    if (endedAtOnce && withinWindow) {
+      const nextCount = prev.rapidCount + 1;
+      if (nextCount >= RAPID_REMINDER_THRESHOLD) {
+        return {
+          triggered: true,
+          restoreRetries: prev.retriesBeforeBurst,
+          restoreBackgroundRetries: prev.backgroundRetriesBeforeBurst,
+        };
+      }
+      return {
+        triggered: false,
+        nextState: {
+          lastReminderAt: now,
+          windowStartAt: prev.windowStartAt,
+          rapidCount: nextCount,
+          retriesBeforeBurst: prev.retriesBeforeBurst,
+          backgroundRetriesBeforeBurst: prev.backgroundRetriesBeforeBurst,
+        },
+      };
+    }
+    return {
+      triggered: false,
+      nextState: {
+        lastReminderAt: now,
+        windowStartAt: now,
+        rapidCount: 0,
+        retriesBeforeBurst: retries,
+        backgroundRetriesBeforeBurst: backgroundRetries,
+      },
+    };
   }
 
   async function hasActiveBackgroundJob(thread: { id: string; activeBackgroundAgentCount?: number }): Promise<boolean> {
@@ -2046,6 +2300,7 @@ export default async function plugin(bb: BbPluginApi) {
     );
     const timer = setTimeout(() => {
       pendingRetries.delete(spec.node.id);
+      if (disposed) return;
       void (async () => {
         const freshRun = board.getRun(spec.run.id);
         const freshNode = board.getNode(spec.node.id);
@@ -2074,19 +2329,273 @@ export default async function plugin(bb: BbPluginApi) {
     pendingRetries.set(spec.node.id, { runId: spec.run.id, threadId: spec.threadId, timer });
   }
 
+  function isThreadReadyToResume(thread: {
+    status?: string;
+    archivedAt?: number | null;
+    deletedAt?: number | null;
+    runtime?: { displayStatus?: string };
+  }): boolean {
+    if (thread.status !== "idle") return false;
+    if (thread.archivedAt != null || thread.deletedAt != null) return false;
+    const display = thread.runtime?.displayStatus;
+    if (display && display !== "idle") return false;
+    return true;
+  }
+
+  async function resumeInterruptedNode(role: "worker" | "reviewer", runId: string, nodeId: number): Promise<void> {
+    if (disposed) return;
+    const run = board.getRun(runId);
+    const node = board.getNode(nodeId);
+    if (!run || run.status !== "running" || !node || !node.threadId) return;
+    if (node.status !== "running") return;
+    const threadId = node.threadId;
+    if (resumingThreads.has(threadId) || stoppingThreads.has(threadId)) return;
+
+    const existingInterruptedAt = typeof node.data.interruptedAt === "number" ? node.data.interruptedAt : null;
+    const existingKey = typeof node.data.interruptedKey === "string" ? node.data.interruptedKey : null;
+    if (existingInterruptedAt !== null && isAlreadyResumed(node.data, existingKey)) return;
+
+    let thread: Awaited<ReturnType<typeof bb.sdk.threads.get>>;
+    try {
+      thread = await bb.sdk.threads.get({ threadId });
+    } catch {
+      return;
+    }
+    if (disposed || !isThreadReadyToResume(thread)) return;
+
+    let interruptedAt = existingInterruptedAt;
+    let interruptedKey = existingKey;
+    let interruptedReason = typeof node.data.interruptedReason === "string" ? node.data.interruptedReason : null;
+
+    if (interruptedAt === null) {
+      const detected = await readInterruption(threadId);
+      if (disposed || !detected) return;
+      if (isAlreadyResumed(node.data, detected.key)) return;
+      interruptedAt = detected.at ?? Date.now();
+      interruptedKey = detected.key;
+      interruptedReason = detected.reason;
+    }
+
+    const freshRun = board.getRun(runId);
+    const freshNode = board.getNode(nodeId);
+    if (!freshRun || freshRun.status !== "running" || !freshNode || freshNode.status !== "running" || freshNode.threadId !== threadId) return;
+    if (isAlreadyResumed(freshNode.data, interruptedKey)) return;
+
+    resumingThreads.add(threadId);
+    try {
+      const prompt =
+        role === "worker"
+          ? "[Blackboard] Your turn was interrupted by a restart before you called blackboard_finish_intent, so your intent is still open. Continue from where you left off, record what you found, and call blackboard_finish_intent."
+          : "[Blackboard] Your review turn was interrupted by a restart before you called blackboard_submit_review. Continue judging from where you left off and submit your verdict.";
+      await sendText(threadId, prompt, "steer-if-active");
+      const now = Date.now();
+      board.updateNode(nodeId, {
+        data: {
+          interruptedAt,
+          ...(interruptedReason ? { interruptedReason } : {}),
+          interruptedKey,
+          interruptedResumedAt: Math.max(now, interruptedAt),
+          interruptedResumedKey: interruptedKey,
+        },
+      });
+      bb.log.info(`run ${runId}: resumed interrupted ${role} #${nodeId} (${threadId})`);
+    } catch (error) {
+      bb.log.warn(`could not resume interrupted ${role} #${nodeId} (${threadId}): ${message(error)}`);
+    } finally {
+      resumingThreads.delete(threadId);
+    }
+  }
+
+  async function resumeInterruptedPlanner(runId: string): Promise<void> {
+    if (disposed) return;
+    const run = board.getRun(runId);
+    if (!run || run.status !== "running" || !run.plannerThreadId) return;
+    const threadId = run.plannerThreadId;
+    if (resumingThreads.has(threadId) || stoppingThreads.has(threadId)) return;
+
+    const saved = await getPlannerInterruption(runId);
+    if (disposed) return;
+    const hasRecorded = saved != null && saved.interruptedAt > 0;
+    if (hasRecorded && isAlreadyResumed(saved, saved.interruptedKey)) return;
+
+    let thread: Awaited<ReturnType<typeof bb.sdk.threads.get>>;
+    try {
+      thread = await bb.sdk.threads.get({ threadId });
+    } catch {
+      return;
+    }
+    if (disposed || !isThreadReadyToResume(thread)) return;
+
+    let interruptedAt = hasRecorded ? saved.interruptedAt : 0;
+    let interruptedKey = hasRecorded ? saved.interruptedKey : null;
+    let interruptedReason = hasRecorded ? saved.interruptedReason : "";
+    if (!hasRecorded) {
+      const detected = await readInterruption(threadId);
+      if (disposed || !detected) return;
+      if (saved && isAlreadyResumed(saved, detected.key)) return;
+      interruptedAt = detected.at ?? Date.now();
+      interruptedKey = detected.key;
+      interruptedReason = detected.reason;
+    }
+
+    const freshRun = board.getRun(runId);
+    if (!freshRun || freshRun.status !== "running" || freshRun.plannerThreadId !== threadId) return;
+
+    resumingThreads.add(threadId);
+    try {
+      await sendText(
+        threadId,
+        `[Blackboard] Your turn was interrupted by a restart. Check blackboard_overview and continue managing run ${runId}.`,
+        "steer-if-active",
+      );
+      const now = Date.now();
+      await setPlannerInterruption(runId, {
+        interruptedAt,
+        interruptedReason,
+        interruptedKey,
+        interruptedResumedAt: Math.max(now, interruptedAt),
+        interruptedResumedKey: interruptedKey,
+      });
+      bb.log.info(`run ${runId}: resumed interrupted planner (${threadId})`);
+    } catch (error) {
+      bb.log.warn(`could not resume interrupted planner of ${runId} (${threadId}): ${message(error)}`);
+    } finally {
+      resumingThreads.delete(threadId);
+    }
+  }
+
+  function scheduleNodeResume(role: "worker" | "reviewer", runId: string, nodeId: number, threadId: string, delayMs: number): void {
+    cancelPendingResume(threadId);
+    const timer = setTimeout(() => {
+      pendingResumes.delete(threadId);
+      void resumeInterruptedNode(role, runId, nodeId);
+    }, delayMs);
+    timer.unref?.();
+    pendingResumes.set(threadId, { runId, threadId, timer });
+  }
+
+  function schedulePlannerResume(runId: string, threadId: string, delayMs: number): void {
+    cancelPendingResume(threadId);
+    const timer = setTimeout(() => {
+      pendingResumes.delete(threadId);
+      void resumeInterruptedPlanner(runId);
+    }, delayMs);
+    timer.unref?.();
+    pendingResumes.set(threadId, { runId, threadId, timer });
+  }
+
+  async function resumeInterruptedOnStartup(runIds: string[]): Promise<void> {
+    if (disposed) return;
+    for (const runId of runIds) {
+      if (disposed) return;
+      const run = board.getRun(runId);
+      if (!run || run.status !== "running") continue;
+      for (const intent of board.listNodes(run.id, "intent", { statuses: ["running"] })) {
+        if (disposed) return;
+        await resumeInterruptedNode("worker", run.id, intent.id);
+      }
+      const review = board.liveReview(run.id);
+      if (review && review.status === "running") {
+        if (disposed) return;
+        await resumeInterruptedNode("reviewer", run.id, review.id);
+      }
+      if (disposed) return;
+      await resumeInterruptedPlanner(run.id);
+    }
+  }
+
+  async function handleInterruptedNode(
+    role: "worker" | "reviewer",
+    node: BoardNode,
+    run: Run | null,
+    interruption: TurnInterruption,
+    extraData: Record<string, unknown> = {},
+  ): Promise<void> {
+    const now = Date.now();
+    const prevInterruptedAt = typeof node.data.interruptedAt === "number" ? node.data.interruptedAt : null;
+    const prevKey = typeof node.data.interruptedKey === "string" ? node.data.interruptedKey : null;
+    const isSameInterruption =
+      prevInterruptedAt !== null &&
+      (interruption.key !== null && prevKey !== null ? prevKey === interruption.key : true);
+    const alreadyNotified = typeof node.data.interruptedNotifiedAt === "number" && isSameInterruption;
+    const interruptedAt = isSameInterruption ? prevInterruptedAt : (interruption.at ?? now);
+
+    board.updateNode(node.id, {
+      data: {
+        ...extraData,
+        rapidIdle: null,
+        interruptedAt,
+        interruptedReason: interruption.reason,
+        interruptedKey: interruption.key,
+        ...(alreadyNotified ? {} : { interruptedNotifiedAt: now }),
+        ...(isSameInterruption ? {} : { interruptedResumedAt: null }),
+      },
+    });
+
+    if (run?.status === "running" && !alreadyNotified) {
+      const notice =
+        role === "worker"
+          ? interruption.reason === "rapid-idle"
+            ? `[Blackboard] The worker of intent #${node.id} was interrupted mid-turn (repeated reminders ended immediately). Steer it with blackboard_steer to continue, or stop it with blackboard_stop_intent.`
+            : interruption.reason === "host-daemon-restarted"
+              ? `[Blackboard] The worker of intent #${node.id} was interrupted mid-turn (host daemon restarted). Blackboard will resume it shortly, or you can steer or stop it.`
+              : `[Blackboard] The worker of intent #${node.id} was stopped manually mid-turn. Steer it with blackboard_steer to continue, or stop it with blackboard_stop_intent.`
+          : interruption.reason === "rapid-idle"
+            ? `[Blackboard] The reviewer of review #${node.id} was interrupted mid-turn (repeated reminders ended immediately). Tell ${node.threadId ? `@thread:${node.threadId}` : "it"} to continue, or wait for it to resume.`
+            : interruption.reason === "host-daemon-restarted"
+              ? `[Blackboard] The reviewer of review #${node.id} was interrupted mid-turn (host daemon restarted). Blackboard will resume it shortly.`
+              : `[Blackboard] The reviewer of review #${node.id} was stopped manually mid-turn. Tell ${node.threadId ? `@thread:${node.threadId}` : "it"} to continue, or wait for it to resume.`;
+      await notifyPlanner(run, notice);
+    }
+
+    if (run?.status === "running" && interruption.reason === "host-daemon-restarted" && node.threadId) {
+      scheduleNodeResume(role, run.id, node.id, node.threadId, STARTUP_RESUME_DELAY_MS);
+    }
+  }
+
   async function onWorkerIdle(
     intent: BoardNode,
     thread: { id: string; activeBackgroundAgentCount?: number },
     lastAssistantText: string | undefined,
   ): Promise<void> {
     cancelPendingRetry(intent.id);
+    if (stoppingThreads.has(thread.id)) return;
     if (intent.status === "running") {
-      const run = board.requireRun(intent.runId);
-      const retries = Number(intent.data.retries ?? 0);
-      const backgroundRetries = Number(intent.data.backgroundRetries ?? 0);
+      const interruption = await readInterruption(thread.id);
+      if (disposed) return;
+      const freshIntent = board.getNode(intent.id);
+      if (!freshIntent) return;
+      if (freshIntent.status !== "running") {
+        if (!(LIVE_INTENT as readonly string[]).includes(freshIntent.status)) {
+          await archiveChildThread(freshIntent);
+        }
+        await pump(freshIntent.runId);
+        return;
+      }
+      const run = board.requireRun(freshIntent.runId);
+      if (interruption) {
+        await handleInterruptedNode("worker", freshIntent, run, interruption);
+        return;
+      }
+      const retries = Number(freshIntent.data.retries ?? 0);
+      const backgroundRetries = Number(freshIntent.data.backgroundRetries ?? 0);
       const backgroundRunning = run.status === "running" ? await hasActiveBackgroundJob(thread) : false;
-      if (backgroundRunning && backgroundRetries < BG_RETRY_LIMIT && run.status === "running") {
-        board.updateNode(intent.id, { data: { backgroundRetries: backgroundRetries + 1 } });
+      const now = Date.now();
+      const rapid = evaluateRapidIdle(freshIntent, now, retries, backgroundRetries);
+      if (rapid.triggered && run.status === "running") {
+        await handleInterruptedNode(
+          "worker",
+          freshIntent,
+          run,
+          { reason: "rapid-idle", key: null, at: now },
+          { retries: rapid.restoreRetries, backgroundRetries: rapid.restoreBackgroundRetries },
+        );
+        return;
+      }
+      if (!rapid.triggered && backgroundRunning && backgroundRetries < BG_RETRY_LIMIT && run.status === "running") {
+        board.updateNode(freshIntent.id, {
+          data: { backgroundRetries: backgroundRetries + 1, rapidIdle: rapid.nextState },
+        });
         try {
           await sendText(
             thread.id,
@@ -2095,11 +2604,13 @@ export default async function plugin(bb: BbPluginApi) {
           );
           return;
         } catch (error) {
-          bb.log.warn(`could not remind worker of intent #${intent.id}: ${message(error)}`);
+          bb.log.warn(`could not remind worker of intent #${freshIntent.id}: ${message(error)}`);
         }
       }
-      if (!backgroundRunning && retries < RETRY_LIMIT && run.status === "running") {
-        board.updateNode(intent.id, { data: { retries: retries + 1 } });
+      if (!rapid.triggered && !backgroundRunning && retries < RETRY_LIMIT && run.status === "running") {
+        board.updateNode(freshIntent.id, {
+          data: { retries: retries + 1, rapidIdle: rapid.nextState },
+        });
         try {
           await sendText(
             thread.id,
@@ -2108,11 +2619,11 @@ export default async function plugin(bb: BbPluginApi) {
           );
           return;
         } catch (error) {
-          bb.log.warn(`could not retry intent #${intent.id}: ${message(error)}`);
+          bb.log.warn(`could not retry intent #${freshIntent.id}: ${message(error)}`);
         }
       }
-      await savePartial(run, intent);
-      const exhausted = board.finishIntent(intent.id, {
+      await savePartial(run, freshIntent);
+      const exhausted = board.finishIntent(freshIntent.id, {
         status: "exhausted",
         summary: lastAssistantText ? oneLine(lastAssistantText, 1500) : "",
         origin: "blackboard",
@@ -2130,16 +2641,43 @@ export default async function plugin(bb: BbPluginApi) {
     thread: { id: string; activeBackgroundAgentCount?: number },
   ): Promise<void> {
     cancelPendingRetry(review.id);
+    if (stoppingThreads.has(thread.id)) return;
     if (review.status !== "running") {
       await archiveChildThread(review);
       return;
     }
-    const run = board.getRun(review.runId);
-    const retries = Number(review.data.retries ?? 0);
-    const backgroundRetries = Number(review.data.backgroundRetries ?? 0);
+    const interruption = await readInterruption(thread.id);
+    if (disposed) return;
+    const freshReview = board.getNode(review.id);
+    if (!freshReview) return;
+    if (freshReview.status !== "running") {
+      await archiveChildThread(freshReview);
+      return;
+    }
+    const run = board.getRun(freshReview.runId);
+    if (interruption) {
+      await handleInterruptedNode("reviewer", freshReview, run, interruption);
+      return;
+    }
+    const retries = Number(freshReview.data.retries ?? 0);
+    const backgroundRetries = Number(freshReview.data.backgroundRetries ?? 0);
     const backgroundRunning = run?.status === "running" ? await hasActiveBackgroundJob(thread) : false;
-    if (backgroundRunning && backgroundRetries < BG_RETRY_LIMIT && run?.status === "running") {
-      board.updateNode(review.id, { data: { backgroundRetries: backgroundRetries + 1 } });
+    const now = Date.now();
+    const rapid = evaluateRapidIdle(freshReview, now, retries, backgroundRetries);
+    if (rapid.triggered && run?.status === "running") {
+      await handleInterruptedNode(
+        "reviewer",
+        freshReview,
+        run,
+        { reason: "rapid-idle", key: null, at: now },
+        { retries: rapid.restoreRetries, backgroundRetries: rapid.restoreBackgroundRetries },
+      );
+      return;
+    }
+    if (!rapid.triggered && backgroundRunning && backgroundRetries < BG_RETRY_LIMIT && run?.status === "running") {
+      board.updateNode(freshReview.id, {
+        data: { backgroundRetries: backgroundRetries + 1, rapidIdle: rapid.nextState },
+      });
       try {
         await sendText(
           thread.id,
@@ -2151,8 +2689,10 @@ export default async function plugin(bb: BbPluginApi) {
         // Fall through and fail the review.
       }
     }
-    if (!backgroundRunning && retries < RETRY_LIMIT && run?.status === "running") {
-      board.updateNode(review.id, { data: { retries: retries + 1 } });
+    if (!rapid.triggered && !backgroundRunning && retries < RETRY_LIMIT && run?.status === "running") {
+      board.updateNode(freshReview.id, {
+        data: { retries: retries + 1, rapidIdle: rapid.nextState },
+      });
       try {
         await sendText(
           thread.id,
@@ -2164,13 +2704,38 @@ export default async function plugin(bb: BbPluginApi) {
         // Fall through and fail the review.
       }
     }
-    const failed = board.failReview(review.id, `the reviewer ended its turn without a verdict, after ${retries} reminder${retries === 1 ? "" : "s"}`);
+    const failed = board.failReview(freshReview.id, `the reviewer ended its turn without a verdict, after ${retries} reminder${retries === 1 ? "" : "s"}`);
     await archiveChildThread(failed);
-    if (run?.status === "running") await notifyPlanner(run, `[Blackboard] Review #${review.id} ended without a verdict. Request another review.`);
+    if (run?.status === "running") await notifyPlanner(run, `[Blackboard] Review #${freshReview.id} ended without a verdict. Request another review.`);
   }
 
-  async function onPlannerIdle(run: Run): Promise<void> {
-    if (run.status !== "running" || !settings.stallNudge) return;
+  async function onPlannerIdle(run: Run, thread: { id: string }): Promise<void> {
+    if (run.status !== "running") return;
+    if (stoppingThreads.has(thread.id)) return;
+    const interruption = await readInterruption(thread.id);
+    if (disposed) return;
+    if (interruption) {
+      const freshRun = board.getRun(run.id);
+      if (!freshRun || freshRun.status !== "running") return;
+      const prev = await getPlannerInterruption(run.id);
+      const isSame =
+        prev != null &&
+        prev.interruptedAt > 0 &&
+        (interruption.key !== null && prev.interruptedKey !== null ? prev.interruptedKey === interruption.key : true);
+      const now = Date.now();
+      await setPlannerInterruption(run.id, {
+        interruptedAt: isSame ? prev.interruptedAt : (interruption.at ?? now),
+        interruptedReason: interruption.reason,
+        interruptedKey: interruption.key,
+        interruptedResumedAt: isSame ? (prev.interruptedResumedAt ?? null) : null,
+        interruptedResumedKey: isSame ? (prev.interruptedResumedKey ?? null) : (prev?.interruptedResumedKey ?? null),
+      });
+      if (interruption.reason === "host-daemon-restarted") {
+        schedulePlannerResume(run.id, thread.id, STARTUP_RESUME_DELAY_MS);
+      }
+      return;
+    }
+    if (!settings.stallNudge) return;
     if (board.countNodes(run.id, "intent", LIVE_INTENT) || board.countNodes(run.id, "question", ["open"]) || board.liveReview(run.id)) return;
     const openGoals = board.countNodes(run.id, "goal", ["open"]);
     const unmerged = board.countNodes(run.id, "intent", ["unmerged"]);
@@ -2191,10 +2756,52 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.events.on("thread.active", async ({ thread }) => {
+    cancelPendingResume(thread.id);
     const intent = board.intentForThread(thread.id);
-    if (intent) cancelPendingRetry(intent.id);
+    if (intent) {
+      cancelPendingRetry(intent.id);
+      if (intent.data.interruptedAt != null || intent.data.interruptedNotifiedAt != null) {
+        board.updateNode(intent.id, {
+          data: {
+            interruptedAt: null,
+            interruptedReason: null,
+            interruptedKey: null,
+            interruptedNotifiedAt: null,
+          },
+        });
+      }
+    }
     const review = board.reviewForThread(thread.id);
-    if (review) cancelPendingRetry(review.id);
+    if (review) {
+      cancelPendingRetry(review.id);
+      if (review.data.interruptedAt != null || review.data.interruptedNotifiedAt != null) {
+        board.updateNode(review.id, {
+          data: {
+            interruptedAt: null,
+            interruptedReason: null,
+            interruptedKey: null,
+            interruptedNotifiedAt: null,
+          },
+        });
+      }
+    }
+    const run = board.runForPlanner(thread.id);
+    if (run) {
+      const prev = await getPlannerInterruption(run.id);
+      if (prev && prev.interruptedAt > 0) {
+        if (prev.interruptedResumedKey) {
+          await setPlannerInterruption(run.id, {
+            interruptedAt: 0,
+            interruptedReason: "",
+            interruptedKey: null,
+            interruptedResumedAt: prev.interruptedResumedAt ?? null,
+            interruptedResumedKey: prev.interruptedResumedKey,
+          });
+        } else {
+          await clearPlannerInterruption(run.id);
+        }
+      }
+    }
   });
 
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
@@ -2203,7 +2810,7 @@ export default async function plugin(bb: BbPluginApi) {
     const review = board.reviewForThread(thread.id);
     if (review) return onReviewerIdle(review, thread);
     const run = board.runForPlanner(thread.id);
-    if (run) return onPlannerIdle(run);
+    if (run) return onPlannerIdle(run, thread);
   });
 
   bb.events.on("thread.failed", async ({ thread, error }) => {
@@ -2547,11 +3154,14 @@ export default async function plugin(bb: BbPluginApi) {
               // stop the turn itself, unless the planner is the one canceling.
               const planner = run.plannerThreadId;
               if (planner && planner !== ctx?.threadId) {
+                stoppingThreads.add(planner);
                 try {
                   await bb.sdk.threads.stop({ threadId: planner });
                   stopped += 1;
                 } catch (error) {
                   bb.log.warn(`could not stop planner ${planner}: ${message(error)}`);
+                } finally {
+                  stoppingThreads.delete(planner);
                 }
               }
               await notifyPlanner(run, `[Blackboard] The user canceled run ${run.id}. Your planner tools now refuse work. Do not start servers, browsers, or other processes; stop any you started, then end your turn.`);
@@ -2660,6 +3270,15 @@ export default async function plugin(bb: BbPluginApi) {
       },
     }),
   );
+
+  const startupRunIds = board.listRuns({ includeFinished: false }).map((r) => r.id);
+  if (startupRunIds.length) {
+    startupTimer = setTimeout(() => {
+      startupTimer = null;
+      void resumeInterruptedOnStartup(startupRunIds);
+    }, STARTUP_RESUME_DELAY_MS);
+    startupTimer.unref?.();
+  }
 
   bb.log.info("loaded");
 }
