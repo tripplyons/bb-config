@@ -1,0 +1,208 @@
+// Tool name lists for each role and the zod schemas of tool and CLI input.
+
+import { z } from "zod";
+import { MAX_BUDGET, type Target } from "./board.js";
+
+export const START_TOOLS = ["blackboard_start"] as const;
+const READ_TOOLS = [
+  "blackboard_overview",
+  "blackboard_facts",
+  "blackboard_node",
+  "blackboard_search",
+  "blackboard_worker_output",
+] as const;
+export const PLANNER_TOOLS = [
+  ...READ_TOOLS,
+  "blackboard_hint",
+  "blackboard_set_goals",
+  "blackboard_set_constraints",
+  "blackboard_set_context",
+  "blackboard_dispatch",
+  "blackboard_prove_goal",
+  "blackboard_todo",
+  "blackboard_steer",
+  "blackboard_stop_intent",
+  "blackboard_answer",
+  "blackboard_integrate",
+  "blackboard_record_fix",
+  "blackboard_request_review",
+  "blackboard_finish_run",
+  "blackboard_cleanup",
+  "blackboard_lessons",
+  "blackboard_set_budget",
+] as const;
+export const WORKER_TOOLS = [
+  ...READ_TOOLS,
+  "blackboard_hint",
+  "blackboard_begin",
+  "blackboard_sync",
+  "blackboard_record_fact",
+  "blackboard_ask_user",
+  "blackboard_ask_planner",
+  "blackboard_message",
+  "blackboard_report_gap",
+  "blackboard_finish_intent",
+] as const;
+export const REVIEWER_TOOLS = [...READ_TOOLS, "blackboard_begin", "blackboard_submit_review"] as const;
+
+export const metadataSchema = z.object({
+  runId: z.string().regex(/^r\d+$/),
+  role: z.enum(["planner", "worker", "reviewer"]),
+  intentId: z.number().int().positive().optional(),
+  reviewId: z.number().int().positive().optional(),
+});
+
+const targetSchema = z.object({
+  provider: z.string().min(1).optional().describe("Provider id from `bb provider list`. Defaults to the planner's provider."),
+  model: z.string().min(1).optional().describe("Model id from `bb provider models <provider>`."),
+  reasoningLevel: z.string().min(1).optional(),
+  serviceTier: z.string().min(1).optional(),
+  sessionOptions: z.record(z.string(), z.union([z.string(), z.boolean()])).optional(),
+});
+
+export function toTarget(input: z.infer<typeof targetSchema> | undefined): Target {
+  return {
+    provider: input?.provider ?? null,
+    model: input?.model ?? null,
+    reasoningLevel: input?.reasoningLevel ?? null,
+    serviceTier: input?.serviceTier ?? null,
+    sessionOptions: input?.sessionOptions ?? null,
+  };
+}
+
+/** The most workers a run may have at once. */
+export const MAX_PARALLEL = 16;
+
+const absolutePath = z.string().trim().refine((p) => p.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(p), "use an absolute path");
+
+export const startSchema = z.object({
+  request: z
+    .string()
+    .trim()
+    .min(1)
+    .describe("The user's full request, with every detail the planner needs. The planner sees only this text."),
+  title: z.string().trim().max(80).optional().describe("Short run title. Defaults to the start of the request."),
+  goals: z
+    .array(z.string().trim().min(1))
+    .max(10)
+    .optional()
+    .describe("Acceptance criteria, each checkable on its own: the ones the user stated, or ones you drafted from the request."),
+  constraints: z
+    .array(z.object({ type: z.enum(["allow", "deny"]), text: z.string().trim().min(1) }))
+    .max(20)
+    .optional()
+    .describe("Rules the user stated about what may or may not be done. Each must stand alone."),
+  context: z.string().max(8000).optional().describe("Shared context every intent's brief carries: conventions, helpers, run commands."),
+  sources: z.array(absolutePath).max(50).optional().describe("Absolute paths of files the work must use."),
+  inputs: z.array(absolutePath).max(50).optional().describe("Absolute paths of git-ignored files the work needs, which worktrees lack."),
+  setup: z.string().max(1000).optional().describe("Command a fresh worktree runs first, such as an install."),
+  smokeCheck: z.string().max(1000).optional().describe("Fast command run in the checkout after each integration, such as a typecheck."),
+  checks: z.enum(["review", "once", "thorough"]).optional().describe("Check intents allowed: none, one per cycle, or one per piece of work."),
+  review: z.boolean().optional().describe("Require a reviewer to pass every goal before the run completes. Default true."),
+  parallel: z.number().int().min(1).max(MAX_PARALLEL).optional().describe("Most workers running at once."),
+  reviewers: z.number().int().min(1).max(10).optional().describe("Most reviewers per review. The goals are split among them."),
+  mergeGate: z
+    .boolean()
+    .optional()
+    .describe("Run the smoke check on each patch in its worker's worktree before the patch reaches the checkout. Needs smokeCheck."),
+  maxIntents: z.number().int().min(1).max(MAX_BUDGET).optional().describe("Total intent budget for the run."),
+  deadlineMinutes: z.number().int().min(1).max(10080).optional().describe("Minutes until the run should wrap up."),
+  workers: z
+    .array(targetSchema)
+    .max(8)
+    .optional()
+    .describe("Worker models. Intents rotate through them in dispatch order. Omit to use this thread's provider and model."),
+  reviewer: targetSchema.optional().describe("Reviewer model. Omit to use this thread's provider and model."),
+  planner: targetSchema.optional().describe("Planner model. Omit to use this thread's provider and model."),
+});
+export type StartInput = z.infer<typeof startSchema>;
+
+export const factSchema = z.object({
+  summary: z.string().trim().min(1).max(500).describe("One sentence that states the result."),
+  detail: z.string().max(8000).optional().describe("The expansion of the summary, from what you actually did."),
+  evidence: z
+    .string()
+    .trim()
+    .min(1)
+    .max(2000)
+    .describe("The command or source, and the one or two output lines that show the result."),
+  confidence: z.enum(["observed", "inferred"]),
+  source: z.enum(["tool_output", "external_content", "user_input", "inference"]),
+  negative: z.boolean().optional().describe("True when the fact rules something out."),
+  paths: z
+    .array(z.string().trim().min(1).max(300))
+    .max(10)
+    .optional()
+    .describe("Files or directories the fact is about, relative to the repository root. Workers whose intents touch them see the fact first."),
+  parents: z.array(z.number().int().positive()).max(10).optional().describe("Other board nodes this fact builds on."),
+});
+
+export const intentSchema = z.object({
+  key: z.string().max(40).optional().describe("Name for dependsOn references within this call."),
+  summary: z.string().trim().min(1).max(400).describe("One sentence: what to do, on what, and why."),
+  instructions: z.string().max(6000).optional().describe("Method details the worker needs that the summary and shared context do not carry."),
+  writes: z
+    .array(z.string().trim().min(1).max(300))
+    .max(30)
+    .optional()
+    .describe("Paths relative to the repository root that the intent may change; a directory covers everything under it. Omit for findings only."),
+  shares: z
+    .array(z.string().trim().min(1).max(300))
+    .max(10)
+    .optional()
+    .describe("Files this intent and other running intents must all change, such as a package manifest or a route index. Intents may run at the same time on a path only when each lists it here. They count as writes, and each worker merges the others' changes when it finishes."),
+  parents: z
+    .array(z.number().int().positive())
+    .max(10)
+    .optional()
+    .describe("Goals, facts, hints, or reviews this intent comes from. Defaults to every open goal."),
+  dependsOn: z
+    .array(z.union([z.number().int().positive(), z.string()]))
+    .max(10)
+    .optional()
+    .describe("Intents (ids, or keys from this call) whose files or findings this intent needs."),
+  resolves: z
+    .array(z.number().int().positive())
+    .max(5)
+    .optional()
+    .describe("Unmerged intents to merge. Their patches are applied in the worker's worktree."),
+  continues: z
+    .array(z.number().int().positive())
+    .max(3)
+    .optional()
+    .describe("Blocked, exhausted, or stopped intents to continue. The worker gets each one's handover, and its saved partial changes are applied in the worker's worktree."),
+  check: z.boolean().optional().describe("True for an intent that verifies other intents' work; false to force non-check even if the summary starts with Check or Verify."),
+  priority: z.number().int().min(1).max(10).optional().describe("Start order among ready intents; higher starts first. Default 5."),
+});
+
+export const handoverSchema = z.object({
+  nextTask: z.string().trim().min(1).max(600).describe("The next concrete step for the worker that continues this intent."),
+  state: z.string().trim().min(1).max(2000).describe("What is finished, what is half done, and where each piece is, by path."),
+  decisions: z.string().max(1500).optional().describe("Decisions you made and why."),
+  rejected: z.string().max(1500).optional().describe("Approaches you tried or ruled out, and what showed they do not work."),
+  openQuestions: z.string().max(1000).optional().describe("What is still unknown."),
+});
+
+export const askSchema = z.object({
+  question: z.string().trim().min(1).max(1500).describe("One focused question and why it matters."),
+  context: z.string().max(3000).optional().describe("What you tried and why you need this."),
+});
+
+export const lessonSchema = z.object({
+  kind: z.enum(["positive", "negative", "caution"]),
+  cue: z.string().trim().min(1).max(200).describe("When the lesson applies."),
+  action: z.string().trim().min(1).max(320).describe("What a later run should do."),
+  evidence: z.array(z.number().int().positive()).min(1).max(10).describe("Facts or finished intents of this run."),
+});
+
+export const reviewCheckSchema = z.object({
+  verdict: z.enum(["pass", "fail", "unknown"]),
+  kind: z.enum(["behavior", "content"]).describe("behavior: the goal is about what the result does. content: about what a file says."),
+  evidence: z.string().trim().min(1).max(1500).describe("What you ran or inspected and what it showed."),
+  commands: z
+    .array(z.object({ command: z.string().min(1).max(500), exitCode: z.number().int() }))
+    .max(10)
+    .default([])
+    .describe("Commands you ran in this review for this goal, with exit status."),
+  sources: z.array(z.number().int().positive()).max(20).default([]).describe("Intents of this cycle the evidence rests on."),
+});

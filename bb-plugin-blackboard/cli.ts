@@ -1,0 +1,459 @@
+// The `bb blackboard` CLI.
+
+import { BoardError, COUNTED_INTENT, FINISHED_RUN, type LessonStatus, LIVE_INTENT, MAX_BUDGET, oneLine, reviewGroup, type Run } from "./board.js";
+import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
+import * as git from "./git.js";
+import { span, table, tokenCount } from "./format.js";
+import { renderNode, renderOverview } from "./prompts.js";
+import { MAX_PARALLEL, startSchema } from "./schemas.js";
+import { archiveReport } from "./runs.js";
+import type { Runtime } from "./runtime.js";
+
+function out(stdout: string) {
+  return { exitCode: 0, stdout: stdout.endsWith("\n") ? stdout : `${stdout}\n` };
+}
+
+function budgetChange(changed: { before: number; total: number; used: number }): string {
+  const left = changed.total - changed.used;
+  return `The user changed the intent budget from ${changed.before} to ${changed.total}. ${changed.used} ${changed.used === 1 ? "is" : "are"} used, so ${left} ${left === 1 ? "is" : "are"} left.`;
+}
+
+function wrap<T>(fn: () => Promise<T> | T): Promise<T> {
+  return Promise.resolve()
+    .then(fn)
+    .catch((error) => {
+      if (error instanceof BoardError || error instanceof git.GitError) throw new PluginCliError(error.message, { code: "board_refused" });
+      throw error;
+    });
+}
+
+const json = { type: "boolean", description: "Print JSON." } as const;
+
+export function registerCli(rt: Runtime): void {
+  const { bb, board } = rt;
+
+  function cliRun(id: string): Run {
+    const run = board.getRun(id);
+    if (!run) throw new PluginCliError(`run ${id} does not exist`, { code: "run_not_found", hint: "Run `bb blackboard runs --all` to list runs." });
+    return run;
+  }
+
+  bb.cli.register(
+    defineCli({
+      name: "blackboard",
+      summary: "Goal-driven planner, worker, and reviewer runs with a shared board",
+      description:
+        "Start Blackboard runs, read their boards, steer them as the user (hints, goals, constraints, answers), retire their threads and worktrees, and review lessons and capability gaps.",
+      commands: {
+        start: cliCommand({
+          summary: "Start a run with a new planner thread",
+          positionals: [{ name: "request", description: "The full request for the planner", required: true, variadic: true }],
+          options: {
+            title: { type: "string", description: "Short run title" },
+            goal: { type: "string", repeatable: true, description: "An acceptance criterion; repeat for several" },
+            deny: { type: "string", repeatable: true, description: "A rule: something that must not be done" },
+            allow: { type: "string", repeatable: true, description: "A rule: something explicitly allowed" },
+            context: { type: "string", description: "Shared context for every intent" },
+            source: { type: "string", repeatable: true, description: "Absolute path of a file the work must use" },
+            input: { type: "string", repeatable: true, description: "Absolute path of a git-ignored file the work needs" },
+            setup: { type: "string", description: "Command a fresh worktree runs first" },
+            smoke: { type: "string", description: "Fast check run in the checkout after each integration" },
+            checks: { type: "enum", values: ["review", "once", "thorough"], description: "Check intents allowed" },
+            "skip-review": { type: "boolean", description: "Do not require a reviewer before completion" },
+            parallel: { type: "integer", min: 1, max: MAX_PARALLEL, description: `Most workers at once (1-${MAX_PARALLEL})` },
+            reviewers: { type: "integer", min: 1, max: 10, description: "Most reviewers per review (1-10)" },
+            "no-merge-gate": { type: "boolean", description: "Apply patches without the smoke check in the worker's worktree first" },
+            "max-intents": { type: "integer", min: 1, max: MAX_BUDGET, description: `Intent budget (1-${MAX_BUDGET})` },
+            deadline: { type: "duration", defaultUnit: "m", description: "Time until wrap-up, such as 90m or 2h" },
+            "worker-provider": { type: "string", description: "Provider id for workers" },
+            "worker-model": { type: "string", description: "Model id for workers" },
+            "worker-reasoning": { type: "string", description: "Reasoning level for workers" },
+            "reviewer-provider": { type: "string", description: "Provider id for the reviewer" },
+            "reviewer-model": { type: "string", description: "Model id for the reviewer" },
+            "reviewer-reasoning": { type: "string", description: "Reasoning level for the reviewer" },
+            "planner-provider": { type: "string", description: "Provider id for the planner" },
+            "planner-model": { type: "string", description: "Model id for the planner" },
+            project: { type: "string", description: "Project id; defaults to the calling thread's project" },
+            json,
+          },
+          async run(input, ctx) {
+            return wrap(async () => {
+              const o = input.options;
+              const projectId = o.project ?? ctx.projectId;
+              if (!projectId) {
+                throw new PluginCliError("no project", { code: "missing_project", hint: "Pass --project <proj_id>." });
+              }
+              const target = (provider?: string, model?: string, reasoningLevel?: string) =>
+                provider || model || reasoningLevel ? { provider, model, reasoningLevel } : undefined;
+              const worker = target(o["worker-provider"], o["worker-model"], o["worker-reasoning"]);
+              const parsed = startSchema.safeParse({
+                request: input.positionals.request.join(" "),
+                title: o.title,
+                goals: o.goal,
+                constraints: [...o.deny.map((text) => ({ type: "deny", text })), ...o.allow.map((text) => ({ type: "allow", text }))],
+                context: o.context,
+                sources: o.source,
+                inputs: o.input,
+                setup: o.setup,
+                smokeCheck: o.smoke,
+                checks: o.checks,
+                review: o["skip-review"] ? false : undefined,
+                reviewers: o.reviewers,
+                mergeGate: o["no-merge-gate"] ? false : undefined,
+                parallel: o.parallel,
+                maxIntents: o["max-intents"],
+                deadlineMinutes: o.deadline ? Math.max(1, Math.round(o.deadline / 60_000)) : undefined,
+                workers: worker ? [worker] : undefined,
+                reviewer: target(o["reviewer-provider"], o["reviewer-model"], o["reviewer-reasoning"]),
+                planner: target(o["planner-provider"], o["planner-model"]),
+              });
+              if (!parsed.success) {
+                throw new PluginCliError(parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "), { code: "invalid_input" });
+              }
+              const { run, plannerThreadId } = await rt.startRun(parsed.data, { threadId: ctx.threadId, projectId });
+              if (o.json) return out(JSON.stringify({ runId: run.id, plannerThreadId }));
+              return out(`Started run ${run.id}. Planner thread: @thread:${plannerThreadId}`);
+            });
+          },
+        }),
+        runs: cliCommand({
+          summary: "List runs",
+          options: {
+            all: { type: "boolean", description: "Include finished runs" },
+            project: { type: "string", description: "Only this project's runs" },
+            json,
+          },
+          async run(input) {
+            const runs = board.listRuns({ projectId: input.options.project, includeFinished: input.options.all });
+            if (input.options.json) return out(JSON.stringify(runs, null, 2));
+            if (!runs.length) return out(input.options.all ? "No runs." : "No running runs. Pass --all to include finished runs.");
+            return out(
+              runs
+                .map((r) => {
+                  const goals = board.listNodes(r.id, "goal");
+                  const met = goals.filter((g) => g.status === "met").length;
+                  const live = board.countNodes(r.id, "intent", LIVE_INTENT);
+                  return `${r.id}  [${r.status}]  ${r.title}  (cycle ${r.cycle}, goals ${met}/${goals.length} met, ${live} live intents, planner ${r.plannerThreadId ?? "none"})`;
+                })
+                .join("\n"),
+            );
+          },
+        }),
+        stats: cliCommand({
+          summary: "Compare what runs cost: one row per run",
+          options: {
+            project: { type: "string", description: "Only this project's runs" },
+            limit: { type: "string", description: "Most runs to list, newest first (default 20)" },
+            json,
+          },
+          async run(input) {
+            const limit = Math.min(200, Math.max(1, Number(input.options.limit) || 20));
+            const now = Date.now();
+            const rows = board.listRuns({ projectId: input.options.project, includeFinished: true, limit }).map((run) => {
+              const intents = board.listNodes(run.id, "intent");
+              return {
+                run: run.id,
+                status: run.status,
+                title: run.title,
+                parallel: run.settings.parallel,
+                wallMs: (run.finishedAt ?? now) - run.createdAt,
+                // The same count as the budget line, so a queued intent shows here too.
+                intents: board.countNodes(run.id, "intent", COUNTED_INTENT),
+                done: intents.filter((i) => i.status === "done").length,
+                reviews: new Set(board.listNodes(run.id, "review").map(reviewGroup)).size,
+                ...board.measure(run.id),
+              };
+            });
+            if (input.options.json) return out(JSON.stringify(rows, null, 2));
+            if (!rows.length) return out("No runs.");
+            const time = (ms: number | null) => (ms === null ? "-" : span(ms));
+            const count = (n: number | null) => (n === null ? "-" : tokenCount(n));
+            const header = ["run", "status", "par", "wall", "intents", "done", "planner turns", "tokens p/w/r", "median q/w/m", "checks", "gate fails", "bisects", "syncs", "reviews", "stalls", "pauses", "contended"];
+            return out(
+              `${table(
+                header,
+                rows.map((r) => [
+                  r.run,
+                  r.status,
+                  String(r.parallel),
+                  span(r.wallMs),
+                  String(r.intents),
+                  String(r.done),
+                  String(r.plannerTurns),
+                  `${count(r.plannerTokens)} / ${count(r.workerTokens)} / ${count(r.reviewerTokens)}`,
+                  `${time(r.medianQueued)} / ${time(r.medianWorked)} / ${time(r.medianMerge)}`,
+                  String(r.gateChecks),
+                  String(r.gateFailures),
+                  String(r.gateBisects),
+                  String(r.syncs),
+                  String(r.reviews),
+                  String(r.stalls),
+                  String(r.backoffs),
+                  String(r.contended.length),
+                ]),
+                [2, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16],
+              )}\n\nTokens: planner / workers / reviewers, counted only for threads whose provider reports them. Median intent: queued / worked / merge. Checks: smoke checks the merge queue ran.`,
+            );
+          },
+        }),
+        show: cliCommand({
+          summary: "Print a run's board",
+          positionals: [{ name: "run", description: "Run id, such as r3", required: true }],
+          options: { json },
+          async run(input) {
+            const run = cliRun(input.positionals.run);
+            if (input.options.json) {
+              const kinds = ["goal", "constraint", "intent", "fact", "hint", "question", "review", "fix"] as const;
+              return out(JSON.stringify({ run, nodes: kinds.flatMap((k) => board.listNodes(run.id, k)) }, null, 2));
+            }
+            return out(renderOverview(board, run, Date.now(), { role: "user" }));
+          },
+        }),
+        facts: cliCommand({
+          summary: "List a run's facts, newest first",
+          positionals: [{ name: "run", description: "Run id", required: true }],
+          options: {
+            query: { type: "string", aliases: ["q"], description: "Text to match" },
+            limit: { type: "integer", min: 1, max: 500, default: 50, description: "Most facts to print (1-500)" },
+            json,
+          },
+          async run(input) {
+            const run = cliRun(input.positionals.run);
+            const facts = (
+              input.options.query
+                ? board.search(run.id, input.options.query, 500).filter((n) => n.kind === "fact")
+                : board.listNodes(run.id, "fact", { order: "desc", limit: input.options.limit })
+            ).slice(0, input.options.limit);
+            if (input.options.json) return out(JSON.stringify(facts, null, 2));
+            if (!facts.length) return out("No facts.");
+            return out(
+              facts
+                .map((f) => `#${f.id} [${String(f.data.confidence)}, ${String(f.data.source)}${f.data.negative ? ", negative" : ""}] ${oneLine(f.summary, 300)}`)
+                .join("\n"),
+            );
+          },
+        }),
+        node: cliCommand({
+          summary: "Print one board node in full",
+          positionals: [{ name: "id", description: "Node id", required: true }],
+          options: { json },
+          async run(input) {
+            const id = Number(input.positionals.id.replace(/^#/, ""));
+            const node = Number.isInteger(id) ? board.getNode(id) : null;
+            if (!node) throw new PluginCliError(`node ${input.positionals.id} does not exist`, { code: "node_not_found" });
+            if (input.options.json) return out(JSON.stringify({ node, upstream: board.parents(id), downstream: board.children(id) }, null, 2));
+            return out(renderNode(board, node));
+          },
+        }),
+        hint: cliCommand({
+          summary: "Add guidance from the user and tell the planner",
+          positionals: [
+            { name: "run", description: "Run id", required: true },
+            { name: "text", description: "The guidance", required: true, variadic: true },
+          ],
+          async run(input) {
+            return wrap(async () => {
+              const run = cliRun(input.positionals.run);
+              const node = board.addHint(run.id, input.positionals.text.join(" "), "user", null);
+              await rt.notifyPlanner(run, `[Blackboard] The user added guidance #${node.id}: ${node.summary}`);
+              return out(`Guidance #${node.id} added; the planner was told.`);
+            });
+          },
+        }),
+        budget: cliCommand({
+          summary: "Change a run's intent budget and tell the planner",
+          positionals: [
+            { name: "run", description: "Run id", required: true },
+            { name: "intents", description: `New total, such as 50, or a number to add, such as +20. At most ${MAX_BUDGET}, and not less than the number already used`, required: true },
+          ],
+          async run(input) {
+            return wrap(async () => {
+              const run = cliRun(input.positionals.run);
+              const asked = String(input.positionals.intents).trim();
+              if (!/^\+?\d+$/.test(asked)) throw new BoardError(`"${asked}" is not a budget. Pass a new total, such as 50, or a number to add, such as +20.`);
+              const changed = board.setBudget(run.id, asked.startsWith("+") ? { add: Number(asked.slice(1)) } : { total: Number(asked) });
+              if (changed.total === changed.before) return out(`The budget of ${run.id} is already ${changed.before} intents.`);
+              const told = await rt.notifyPlanner(changed.run, `[Blackboard] ${budgetChange(changed)}`);
+              return out(`Budget of ${run.id}: ${changed.before} -> ${changed.total} intents (${changed.used} used, ${changed.total - changed.used} left)${told ? "; the planner was told." : "; the planner could not be told."}`);
+            });
+          },
+        }),
+        goal: cliCommand({
+          summary: "Add a goal from the user and tell the planner",
+          positionals: [
+            { name: "run", description: "Run id", required: true },
+            { name: "text", description: "The goal", required: true, variadic: true },
+          ],
+          async run(input) {
+            return wrap(async () => {
+              const run = cliRun(input.positionals.run);
+              const [goal] = board.addGoals(run.id, [input.positionals.text.join(" ")], "user");
+              if (!goal) return out("That goal already exists.");
+              await rt.notifyPlanner(board.requireRun(run.id), `[Blackboard] The user added goal #${goal.id}: ${goal.summary}`);
+              return out(`Goal #${goal.id} added; the planner was told.`);
+            });
+          },
+        }),
+        constraint: cliCommand({
+          summary: "Add a constraint from the user and tell the planner",
+          positionals: [
+            { name: "run", description: "Run id", required: true },
+            { name: "text", description: "The rule, with concrete names", required: true, variadic: true },
+          ],
+          options: { type: { type: "enum", values: ["deny", "allow"], default: "deny", description: "deny or allow" } },
+          async run(input) {
+            return wrap(async () => {
+              const run = cliRun(input.positionals.run);
+              const type = input.options.type as "deny" | "allow";
+              const [c] = board.addConstraints(run.id, [{ type, text: input.positionals.text.join(" ") }], "user");
+              if (!c) return out("That constraint already exists.");
+              await rt.notifyPlanner(run, `[Blackboard] The user added constraint #${c.id} (${type}): ${c.summary}. Steer any running worker it affects.`);
+              return out(`Constraint #${c.id} added; the planner was told.`);
+            });
+          },
+        }),
+        answer: cliCommand({
+          summary: "Answer a worker's open question",
+          positionals: [
+            { name: "question", description: "Question node id", required: true },
+            { name: "text", description: "The answer", required: true, variadic: true },
+          ],
+          async run(input) {
+            return wrap(async () => {
+              const id = Number(input.positionals.question.replace(/^#/, ""));
+              const answer = input.positionals.text.join(" ");
+              const { question, intent } = board.answerQuestion(id, answer, "user");
+              rt.cancelQuestionReminder(question.id);
+              if (intent.threadId) {
+                await rt.sendText(
+                  intent.threadId,
+                  `[Blackboard] The user answered your question #${id}.\nQ: ${question.summary}\nA: ${answer}\n\nContinue your intent and finish it.`,
+                  "steer-if-active",
+                );
+              }
+              return out(`Answered question #${id}; intent #${intent.id} resumes.`);
+            });
+          },
+        }),
+        cancel: cliCommand({
+          summary: "Cancel a run and stop its workers, reviewer, and planner",
+          positionals: [{ name: "run", description: "Run id", required: true }],
+          async run(input, ctx) {
+            return wrap(async () => {
+              const found = cliRun(input.positionals.run);
+              if (FINISHED_RUN.includes(found.status)) return out(`Run ${found.id} already finished as ${found.status}.`);
+              // Mark the run canceled first, so a planner that is still mid-turn
+              // cannot dispatch more work or reopen it while workers stop.
+              const run = board.updateRun(found.id, { status: "canceled", finishedAt: Date.now(), summary: "Canceled by the user." });
+              let stopped = await rt.stopLiveWork(run, "the user canceled the run");
+              await rt.archiveChildren(run);
+              // A queued message would wait until the planner's turn ends, so
+              // stop the turn itself, unless the planner is the one canceling.
+              const planner = run.plannerThreadId;
+              if (planner && planner !== ctx?.threadId && (await rt.stopThread(planner))) stopped += 1;
+              await rt.notifyPlanner(run, `[Blackboard] The user canceled run ${run.id}. Your planner tools now refuse work. Do not start servers, browsers, or other processes; stop any you started, then end your turn.`);
+              return out(`Run ${run.id} canceled; stopped ${stopped} thread${stopped === 1 ? "" : "s"}.`);
+            });
+          },
+        }),
+        worktrees: cliCommand({
+          summary: "List a run's child threads and their worktrees",
+          positionals: [{ name: "run", description: "Run id", required: true }],
+          options: { json },
+          async run(input) {
+            const run = cliRun(input.positionals.run);
+            const rows = rt.childThreads(run).map(({ node, threadId }) => ({
+              node: node.id,
+              kind: node.kind,
+              status: node.status,
+              threadId,
+              environmentId: (node.data.environmentId as string | undefined) ?? null,
+              worktreePath: (node.data.worktreePath as string | undefined) ?? null,
+            }));
+            if (input.options.json) return out(JSON.stringify(rows, null, 2));
+            if (!rows.length) return out("No child threads.");
+            return out(rows.map((r) => `#${r.node} ${r.kind} [${r.status}]  ${r.threadId}  ${r.worktreePath ?? "(worktree unknown)"}`).join("\n"));
+          },
+        }),
+        cleanup: cliCommand({
+          summary: "Archive a finished run's child threads, which retires their managed worktrees",
+          positionals: [{ name: "run", description: "Run id", required: true }],
+          async run(input) {
+            return wrap(async () => {
+              const run = cliRun(input.positionals.run);
+              if (!FINISHED_RUN.includes(run.status)) {
+                throw new PluginCliError(`run ${run.id} is still running`, {
+                  code: "run_running",
+                  hint: `Finish or cancel it first: bb blackboard cancel ${run.id}`,
+                });
+              }
+              return out(archiveReport(await rt.archiveChildren(run)));
+            });
+          },
+        }),
+        lessons: cliCommand({
+          summary: "List lessons from finished runs",
+          options: {
+            project: { type: "string", description: "Only this project's lessons" },
+            all: { type: "boolean", description: "Include retired lessons" },
+            json,
+          },
+          async run(input, ctx) {
+            const projectId = input.options.project ?? ctx.projectId;
+            const statuses: LessonStatus[] = input.options.all ? ["candidate", "adopted", "retired"] : ["candidate", "adopted"];
+            const lessons = board.listLessons({ projectId, statuses });
+            if (input.options.json) return out(JSON.stringify(lessons, null, 2));
+            if (!lessons.length) return out("No lessons.");
+            return out(
+              lessons
+                .map(
+                  (l) =>
+                    `${l.id}  [${l.status}, ${l.kind}, ${l.support} run${l.support === 1 ? "" : "s"}, shown ${board.lessonUsageCount(l.id)}x]  When ${l.cue}: ${l.action}`,
+                )
+                .join("\n"),
+            );
+          },
+        }),
+        "lessons show": cliCommand({
+          summary: "Show a lesson and its evidence",
+          positionals: [{ name: "id", description: "Lesson id", required: true }],
+          async run(input) {
+            return wrap(() => {
+              const lesson = board.requireLesson(Number(input.positionals.id));
+              const evidence = board.lessonEvidence(lesson.id).map((e) => {
+                const node = board.getNode(e.nodeId);
+                return `- ${e.runId} #${e.nodeId}${node ? ` ${node.kind}: ${oneLine(node.summary, 200)}` : " (deleted)"}`;
+              });
+              return out(
+                `Lesson ${lesson.id} [${lesson.status}, ${lesson.kind}] in ${lesson.projectId}\nWhen ${lesson.cue}: ${lesson.action}\nEvidence:\n${evidence.join("\n")}`,
+              );
+            });
+          },
+        }),
+        "lessons adopt": cliCommand({
+          summary: "Adopt a lesson so later runs see it",
+          positionals: [{ name: "id", description: "Lesson id", required: true }],
+          async run(input) {
+            return wrap(() => out(`Lesson ${board.setLessonStatus(Number(input.positionals.id), "adopted").id} adopted.`));
+          },
+        }),
+        "lessons retire": cliCommand({
+          summary: "Retire a lesson so no run sees it",
+          positionals: [{ name: "id", description: "Lesson id", required: true }],
+          async run(input) {
+            return wrap(() => out(`Lesson ${board.setLessonStatus(Number(input.positionals.id), "retired").id} retired.`));
+          },
+        }),
+        gaps: cliCommand({
+          summary: "List capabilities workers needed and did not have",
+          options: { project: { type: "string", description: "Only this project's gaps" }, json },
+          async run(input, ctx) {
+            const gaps = board.listGaps(input.options.project ?? ctx.projectId);
+            if (input.options.json) return out(JSON.stringify(gaps, null, 2));
+            if (!gaps.length) return out("No capability gaps reported.");
+            return out(gaps.map((g) => `${g.count}x in ${g.runs} run${g.runs === 1 ? "" : "s"}  ${g.capability}${g.detail ? `: ${g.detail}` : ""}`).join("\n"));
+          },
+        }),
+      },
+    }),
+  );}

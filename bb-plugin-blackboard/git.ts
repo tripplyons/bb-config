@@ -63,7 +63,11 @@ function run(
       (error, stdout, stderr) => {
         const code = error ? (typeof (error as { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1) : 0;
         const message = error && !stderr?.length ? error.message : "";
-        resolve({ stdout: stdout ?? Buffer.alloc(0), stderr: `${stderr?.toString() ?? ""}${message}`, code });
+        // A timeout kills the process with a signal, so the exit code alone
+        // does not show it. Say so even when the command wrote to stderr.
+        const limit = opts.timeoutMs ?? 0;
+        const timedOut = error?.killed && limit ? `\n[timed out after ${limit >= 1000 ? `${Math.round(limit / 1000)} s` : `${limit} ms`}]` : "";
+        resolve({ stdout: stdout ?? Buffer.alloc(0), stderr: `${stderr?.toString() ?? ""}${message}${timedOut}`, code });
       },
     );
   });

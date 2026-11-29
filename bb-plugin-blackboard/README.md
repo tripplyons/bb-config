@@ -270,9 +270,33 @@ these message paths on top of it:
   check.
 - `prompts.ts`: the overview renderer and the planner, worker, and reviewer
   instructions and briefs.
-- `server.ts`: settings, role resolution, agent tools, the dispatcher, the
-  planner digests, the merge queue, the stall watchdog, the pause of dispatch,
-  thread events, the `board` RPC method, and the `bb blackboard` CLI.
+- `server.ts`: the plugin entry. It builds the runtime context, creates every
+  module below, and handles startup and disposal.
+- `runtime.ts`: the runtime context type. Modules call each other through it,
+  and each module's `...Api` interface lists what it adds.
+- `settings.ts`: the user settings.
+- `schemas.ts`: the tool name lists for each role and the zod input schemas.
+- `shared.ts`: small types and helpers that several modules use.
+- `roles.ts`: role resolution and the instructions each role's agent gets.
+- `notices.ts`: messages to threads, the planner digests, and token
+  measurement.
+- `workspace.ts`: per-run locking, the planner's checkout, and child thread
+  environments.
+- `dispatch.ts`: the dispatcher and the pause of dispatch after provider
+  limits.
+- `merge.ts`: the merge queue, worktree syncs, background smoke checks, and
+  integration into the checkout.
+- `runs.ts`: starting runs, stopping threads and live work, partial changes,
+  and archiving child threads.
+- `tools.ts`, `planner-tools.ts`, `worker-tools.ts`: the agent tools. The
+  first holds the registration helper, `blackboard_start`, and the shared read
+  tools.
+- `recovery.ts`: retries after transient failures and resumes after
+  interrupted turns.
+- `watchdog.ts`: the stall watchdog and reminders of open questions.
+- `events.ts`: thread idle, active, failed, and deleted events.
+- `view.ts`: the `board` RPC method.
+- `cli.ts`: the `bb blackboard` CLI.
 - `rpc.ts`: the RPC contract and board view types that the server and the app
   share.
 - `app.tsx`: the Board tab.
@@ -281,6 +305,7 @@ these message paths on top of it:
 - `skills/blackboard/SKILL.md`: how agents prepare, start, and steer runs.
 - `server.test.ts`: end-to-end tests on bb's fake plugin host, with real git
   worktrees in temporary directories.
+- `board.test.ts`: unit tests of board queries on an in-memory database.
 - `app.test.tsx`: render tests for the Board tab with a fake RPC handler.
 
 ## Build and install

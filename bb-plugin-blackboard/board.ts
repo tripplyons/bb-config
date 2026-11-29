@@ -284,9 +284,9 @@ export type IntentStatus =
   // Finished, but its patch is not in the checkout yet.
   | "unmerged";
 export const LIVE_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging"];
-/** Every status that counts against the run's intent budget. */
 /** The largest intent budget a run can have. */
 export const MAX_BUDGET = 200;
+/** Every status that counts against the run's intent budget. */
 export const COUNTED_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging", "done", "blocked", "exhausted", "stopped", "unmerged"];
 export const SETTLED_INTENT: readonly IntentStatus[] = [
   "done",
@@ -727,11 +727,13 @@ export class Board {
       sets.push(`${entry[0]} = ?`);
       args.push(entry[1](value));
     }
+    // Match getRun, which accepts "R3" or " r3 ".
+    const key = id.trim().toLowerCase();
     sets.push(`updated_at = ?`);
-    args.push(this.now(), id);
+    args.push(this.now(), key);
     this.db.prepare(`UPDATE runs SET ${sets.join(", ")} WHERE id = ?`).run(...args);
-    this.changed(id);
-    return this.requireRun(id);
+    this.changed(key);
+    return this.requireRun(key);
   }
 
   /**
@@ -1977,7 +1979,7 @@ export class Board {
 
   // ------------------------------------------------------------ run fingerprint
 
-  /** Changes whenever goals, intents, or questions change state. */
+  /** Changes whenever a goal, intent, question, fact, hint, review, or fix is added or changes state. */
   fingerprint(runId: string): string {
     const rows = this.db
       .prepare(
@@ -2114,11 +2116,12 @@ export class Board {
       .prepare(
         `SELECT capability_key, MAX(capability) AS capability, COUNT(*) AS n, COUNT(DISTINCT run_id) AS runs,
                 MAX(created_at) AS last_seen,
-                (SELECT detail FROM gaps g2 WHERE g2.capability_key = g.capability_key AND g2.detail IS NOT NULL ORDER BY created_at DESC LIMIT 1) AS detail
+                (SELECT detail FROM gaps g2 WHERE g2.capability_key = g.capability_key AND g2.detail IS NOT NULL
+                   ${projectId ? `AND g2.project_id = ?` : ""} ORDER BY created_at DESC LIMIT 1) AS detail
          FROM gaps g ${projectId ? `WHERE project_id = ?` : ""}
          GROUP BY capability_key ORDER BY n DESC, last_seen DESC LIMIT 50`,
       )
-      .all(...(projectId ? [projectId] : [])) as Row[];
+      .all(...(projectId ? [projectId, projectId] : [])) as Row[];
     return rows.map((r) => ({
       capability: String(r.capability),
       count: Number(r.n),

@@ -183,7 +183,8 @@ function target(t: Target | null): string {
 function RunDetails({ view }: { view: BoardView }) {
   const { run } = view;
   const s = run.settings;
-  const used = view.nodes.filter((n) => n.kind === "intent").length;
+  // The same count as the server's budget (COUNTED_INTENT): a skipped intent never ran, so it is free.
+  const used = view.nodes.filter((n) => n.kind === "intent" && n.status !== "skipped").length;
   const workspace =
     s.workspace === "worktree"
       ? `Worktrees from ${run.baselineCommit?.slice(0, 7) ?? "the baseline"}`

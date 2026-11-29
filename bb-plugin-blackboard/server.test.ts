@@ -2502,4 +2502,11 @@ describe("smoke check", () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it("says the command timed out even when it wrote to stderr", async () => {
+    const result = await smoke(tmpdir(), "echo working >&2; sleep 5", 300);
+    expect(result.status).toBe("failed");
+    expect(result.tail).toMatch(/working/);
+    expect(result.tail).toMatch(/timed out after 300 ms/);
+  });
 });
