@@ -327,6 +327,66 @@ describe("blackboard in a shared checkout", () => {
     expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Sixth" }] }, planner))).toBe(true);
   });
 
+  it("lets the user change a run's intent budget with bb blackboard budget", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["Goal"], maxIntents: 2 });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
+    const refused = await t.call("blackboard_dispatch", { intents: [{ summary: "Third" }] }, planner);
+    expect(isError(refused)).toBe(true);
+    expect(text(refused)).toContain("call blackboard_set_budget with fromUser: true. The user can also run `bb blackboard budget r1 +10`.");
+    const cli = (...args: string[]) => t.harness.behavior.runCli(["budget", ...args], {});
+    // The budget cannot go below what is used, and it has an upper limit.
+    for (const bad of ["1", "201", "+199", "many", "2.5", "-3"]) expect((await cli("r1", bad)).exitCode, bad).not.toBe(0);
+    const before = t.sends.filter((s) => s.threadId === planner).length;
+    expect((await cli("r1", "4")).stdout.trim()).toBe("Budget of r1: 2 -> 4 intents (2 used, 2 left); the planner was told.");
+    const told = () => t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text);
+    expect(told()).toHaveLength(before + 1);
+    expect(told().at(-1)).toBe("[Blackboard] The user changed the intent budget from 2 to 4. 2 are used, so 2 are left.");
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("2 of 4 intents used");
+    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Third" }] }, planner))).toBe(false);
+    expect((await cli("r1", "4")).stdout.trim()).toBe("The budget of r1 is already 4 intents.");
+    expect(told()).toHaveLength(before + 1);
+    // A leading plus adds to the budget.
+    expect((await cli("r1", "+3")).stdout.trim()).toBe("Budget of r1: 4 -> 7 intents (3 used, 4 left); the planner was told.");
+    expect((await cli("r9", "+3")).exitCode).not.toBe(0);
+  });
+
+  it("lets the planner change the budget only on the user's word", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["Goal"], maxIntents: 2, parallel: 2 });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
+    const set = (params: Record<string, unknown>, threadId = planner) => t.call("blackboard_set_budget", params, threadId);
+    const own = await set({ add: 5 });
+    expect(isError(own)).toBe(true);
+    expect(text(own)).toContain("only the user can change the budget");
+    expect(isError(await set({ fromUser: true }))).toBe(true);
+    expect(isError(await set({ add: 1, maxIntents: 9, fromUser: true }))).toBe(true);
+    expect(isError(await set({ maxIntents: 1, fromUser: true }))).toBe(true);
+    expect(isError(await set({ add: 199, fromUser: true }))).toBe(true);
+    // A worker cannot change it.
+    expect(isError(await set({ add: 5, fromUser: true }, "thr_2"))).toBe(true);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("2 of 2 intents used");
+    expect(text(await set({ add: 3, fromUser: true }))).toBe("Budget changed from 2 to 5 intents: 2 used, 3 left.");
+    expect(text(await set({ maxIntents: 5, fromUser: true }))).toBe("The budget is already 5 intents: 2 used, 3 left.");
+    expect(text(await set({ maxIntents: 6, fromUser: true }))).toBe("Budget changed from 5 to 6 intents: 2 used, 4 left.");
+    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Third" }] }, planner))).toBe(false);
+    // A run that ended for lack of budget takes a new budget, and new work reopens it.
+    const finish = async (thread: string, summary: string) => {
+      await t.call("blackboard_begin", {}, thread);
+      await t.call("blackboard_record_fact", { facts: [observed(`${summary} was measured`)] }, thread);
+      const result = await t.call("blackboard_finish_intent", { status: "done", summary }, thread);
+      expect(isError(result), text(result)).toBe(false);
+    };
+    await finish("thr_2", "first done");
+    await finish("thr_3", "second done");
+    await finish("thr_4", "third done");
+    const ended = await t.call("blackboard_finish_run", { status: "blocked", summary: "out of budget" }, planner);
+    expect(isError(ended), text(ended)).toBe(false);
+    expect(text(await set({ add: 2, fromUser: true }))).toBe("Budget changed from 6 to 8 intents: 3 used, 5 left. The run is finished; dispatching an intent reopens it.");
+    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Fourth" }] }, planner))).toBe(false);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running\]/);
+  });
+
   it("requires a complete review before completion when the run asks for one", async () => {
     const t = await setup();
     const planner = await startRun(t);
@@ -1737,7 +1797,7 @@ describe("blackboard at scale", () => {
       expect(t.spawns).toHaveLength(4);
       const told = toPlanner(t, planner);
       expect(told).toHaveLength(1);
-      expect(told[0]).toMatch(/Worker for intent #\d+ \(Quiet work\) stalled: its thread showed no activity for 1\d min/);
+      expect(told[0]).toMatch(/Worker for intent #\d+ \(Quiet work\) stalled: its thread showed no activity for 1\d min[^]*It left no changes\. Dispatch the work again, or drop it\./);
     } finally {
       vi.useRealTimers();
     }
@@ -1867,6 +1927,10 @@ describe("blackboard at scale", () => {
     const rows = JSON.parse((await t.harness.behavior.runCli(["stats", "--json"], {})).stdout) as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ run: "r1", status: "running", parallel: 2, intents: 2, done: 1, reviews: 0, stalls: 0, backoffs: 0, gateChecks: 0, contended: [] });
+    // A queued intent counts, as it does in the budget line.
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Compare the runs", dependsOn: [intentId(text(await t.call("blackboard_overview", {}, planner)), "Chart the timings")] }] }, planner);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("3 of ");
+    expect(JSON.parse((await t.harness.behavior.runCli(["stats", "--json"], {})).stdout)[0]).toMatchObject({ intents: 3, done: 1 });
     expect(typeof rows[0]!.wallMs).toBe("number");
   });
 });
@@ -2181,6 +2245,39 @@ describe("blackboard with worktrees", () => {
     expect(heard).toMatch(/\(Number line two\) is done/);
     expect(heard).not.toMatch(/conflict|unmerged|not in the checkout/);
   });
+
+  it("says whether a stalled worker's changes were saved", async () => {
+    vi.useFakeTimers();
+    try {
+      const repo = makeRepo();
+      const t = await setup({ checkout: repo, settings: { stallMinutes: 5 } });
+      const planner = await startRun(t, { goals: ["the modules exist"], parallel: 2 });
+      await t.call(
+        "blackboard_dispatch",
+        { intents: [{ summary: "Write module a", writes: ["src/a.ts"] }, { summary: "Write module b", writes: ["src/b.ts"] }] },
+        planner,
+      );
+      const [a, b] = ["thr_2", "thr_3"];
+      await t.call("blackboard_begin", {}, a);
+      await t.call("blackboard_begin", {}, b);
+      write(t.worktree(a), "src/a.ts", "export const a = 1;\n");
+      // B's worktree disappears, as when its thread was archived outside the run.
+      sh(repo, "worktree", "remove", "--force", t.worktree(b));
+      await vi.advanceTimersByTimeAsync(7 * 60_000);
+      const told = () => t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text);
+      await vi.waitFor(() => expect(told()).toHaveLength(2), { timeout: 5000 });
+      const overview = text(await t.call("blackboard_overview", {}, planner));
+      const idOf = (name: string) => intentId(overview, name);
+      expect(told().find((m) => m.includes("(Write module a)"))).toMatch(
+        new RegExp(`The changes it left in its worktree are saved: dispatch an intent with continues: \\[${idOf("Write module a")}\\] to take them over`),
+      );
+      expect(told().find((m) => m.includes("(Write module b)"))).toMatch(/The changes it left in its worktree could not be read, so they are lost\. Dispatch the work again/);
+      // Nothing reached the checkout.
+      expect(existsSync(join(repo, "src/a.ts"))).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 20_000);
 
   /** A smoke check that waits while the hold file exists, so a test decides which patches wait together. */
   const heldCheck = () => {

@@ -194,6 +194,8 @@ review. The tab is read-only. To change a run, talk to its planner thread.
 Finished worker and reviewer threads are archived automatically once their
 turn ends (and `blackboard_cleanup` archives any that remain). The planner
 lists, adopts, or retires lessons with `blackboard_lessons`, only when you ask.
+To change a run's intent budget, tell the planner, for example "raise the
+budget by 20". It calls `blackboard_set_budget`, and only on your word.
 
 The tab reads the board through the plugin's `board` RPC method. Each board
 write invalidates that read, so the tab updates while the run works.
@@ -215,7 +217,10 @@ write invalidates that read, so the tab updates while the run works.
 - Workers report missing skills and tools to a backlog that counts them across
   runs.
 - A run has an intent budget and an optional deadline. After the deadline, the
-  board refuses new intents.
+  board refuses new intents. To change the budget of a run, tell its planner
+  in chat, or run `bb blackboard budget <run> 50` for a new total or
+  `bb blackboard budget <run> +20` to add intents. A budget is at most 200
+  intents and not less than the number already used.
 
 ## Ideas taken from pi-intercom
 

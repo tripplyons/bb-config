@@ -143,7 +143,9 @@ guidance, goals, and constraints, answer questions, and stop workers. Finished
 worker and reviewer threads are archived automatically when they are done (and
 `blackboard_cleanup` archives any that remain). It lists lessons with
 `blackboard_lessons`, and adopts or retires one with `fromUser: true` only on
-the user's request.
+the user's request. It changes the intent budget with `blackboard_set_budget`
+and `fromUser: true`, also only on the user's request. From another thread,
+run `bb blackboard budget`.
 
 Each of these commands records the change and tells the planner:
 
@@ -151,6 +153,7 @@ Each of these commands records the change and tells the planner:
 | --- | --- |
 | `bb blackboard hint <run> <text>` | Adds user guidance. The run needs a review after it before it can complete. |
 | `bb blackboard goal <run> <text>` | Adds a goal, which reopens a finished run. |
+| `bb blackboard budget <run> <intents>` | Changes the run's intent budget and tells the planner. `50` sets a new total and `+20` adds intents. The total is at most 200 and not less than the number already used. |
 | `bb blackboard constraint <run> <text> --type deny\|allow` | Adds a rule every new worker sees. |
 | `bb blackboard answer <question-id> <text>` | Answers a worker's question; the worker resumes. |
 | `bb blackboard cancel <run>` | Ends the run, then stops its workers, reviewer, and planner turn. The planner's tools refuse work on a canceled run, so only the user can reopen it. |

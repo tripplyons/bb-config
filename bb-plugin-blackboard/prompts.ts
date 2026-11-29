@@ -488,6 +488,7 @@ ${run.settings.review ? `- Call blackboard_request_review when every goal is pro
 - Call blackboard_finish_run with status complete when the tool allows it, blocked when no direction is left or the budget or deadline ran out, or canceled when the user stopped the run.
 - Lessons: propose zero to three lessons that would change how a later run in this project works. Each needs a cue, an action, and evidence node ids from this run. The user decides which lessons later runs see.
 - After blackboard_finish_run, report to the user: each goal with its verdict and evidence, what changed by path, each planner fix, the cycles and models used, intents that failed or were skipped, and the gaps that remain. Child threads are archived automatically as they finish so bb can retire their worktrees; call blackboard_cleanup only if any remain.
+- The intent budget is the user's limit. When it is used and goals are still open, tell the user what is left to do and how many more intents it needs. When the user asks for a different budget in this thread, call blackboard_set_budget with fromUser: true; never change it on your own judgment.
 - The user can ask you to list, adopt, or retire lessons. Call blackboard_lessons, with fromUser: true for adopt or retire, only when the user asks; never adopt a lesson on your own judgment.
 ${lessonBlock ? `\n## Prior outcomes\n${lessonBlock}\n` : ""}`;
 }

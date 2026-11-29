@@ -9,11 +9,14 @@
 // bb-altex skill for criteria, cycles, reviews, and patches.
 
 import { PluginCliError, cliCommand, defineCli, type BbPluginApi, type PluginAgentToolResult } from "@get-bb/plugin-sdk";
+import { existsSync } from "node:fs";
 import { z } from "zod";
 import {
   Board,
   BoardError,
   FINISHED_RUN,
+  COUNTED_INTENT,
+  MAX_BUDGET,
   LIVE_INTENT,
   MIGRATIONS,
   type Audience,
@@ -74,6 +77,7 @@ export const PLANNER_TOOLS = [
   "blackboard_finish_run",
   "blackboard_cleanup",
   "blackboard_lessons",
+  "blackboard_set_budget",
 ] as const;
 export const WORKER_TOOLS = [
   ...READ_TOOLS,
@@ -156,7 +160,7 @@ const startSchema = z.object({
     .boolean()
     .optional()
     .describe("Run the smoke check on each patch in its worker's worktree before the patch reaches the checkout. Needs smokeCheck."),
-  maxIntents: z.number().int().min(1).max(200).optional().describe("Total intent budget for the run."),
+  maxIntents: z.number().int().min(1).max(MAX_BUDGET).optional().describe("Total intent budget for the run."),
   deadlineMinutes: z.number().int().min(1).max(10080).optional().describe("Minutes until the run should wrap up."),
   workers: z
     .array(targetSchema)
@@ -1252,18 +1256,25 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /** Best-effort save of a worker's partial changes, so a later intent can continue from them. */
-  async function savePartial(run: Run, intent: BoardNode): Promise<void> {
-    if (run.settings.workspace !== "worktree" || !intent.data.worktreePath) return;
+  /** Keeps what a worker left in its worktree. Tells whether there were changes, and whether they could be read. */
+  async function savePartial(run: Run, intent: BoardNode): Promise<"saved" | "none" | "failed"> {
+    if (run.settings.workspace !== "worktree" || !intent.data.worktreePath) return "none";
+    const worktree = String(intent.data.worktreePath);
     try {
       const root = await checkoutRoot(run);
-      if (!root) return;
-      const collected = await git.collect(String(intent.data.worktreePath), root, board.getPatch(run.id, BASE(intent.id)));
-      if (collected.patch) {
-        board.savePatch(run.id, WORK(intent.id), collected.patch);
-        board.updateNode(intent.id, { data: { patch: true, files: collected.files } });
+      if (!root) return "none";
+      if (!existsSync(worktree)) {
+        bb.log.warn(`could not save partial work of intent #${intent.id}: its worktree ${worktree} is gone`);
+        return "failed";
       }
+      const collected = await git.collect(worktree, root, board.getPatch(run.id, BASE(intent.id)));
+      if (!collected.patch) return "none";
+      board.savePatch(run.id, WORK(intent.id), collected.patch);
+      board.updateNode(intent.id, { data: { patch: true, files: collected.files } });
+      return "saved";
     } catch (error) {
       bb.log.warn(`could not save partial work of intent #${intent.id}: ${message(error)}`);
+      return "failed";
     }
   }
 
@@ -2143,6 +2154,29 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   tool({
+    name: "blackboard_set_budget",
+    description:
+      "Change the run's intent budget. The budget is the user's limit: call this only when the user asks for it in this conversation, and set fromUser; never change it on your own judgment. Pass maxIntents for a new total, or add for that many more intents.",
+    labels: ["Changing the budget", "Changed the budget"],
+    parameters: z.object({
+      maxIntents: z.number().int().min(1).max(MAX_BUDGET).optional().describe("The new total budget. It cannot be less than the intents already used."),
+      add: z.number().int().min(1).max(MAX_BUDGET).optional().describe("Intents to add to the current budget. Use this or maxIntents, not both."),
+      fromUser: z.boolean().optional().describe("Must be true: the user asked for this change."),
+    }),
+    async execute(params, ctx) {
+      const run = await requirePlanner(ctx.threadId, { finished: true });
+      if (params.fromUser !== true) throw new BoardError("only the user can change the budget. Tell them what is left to do and ask, and pass fromUser: true once they say so.");
+      if ((params.maxIntents === undefined) === (params.add === undefined)) throw new BoardError("pass maxIntents for a new total or add for more intents, and not both");
+      const changed = board.setBudget(run.id, params.add !== undefined ? { add: params.add } : { total: params.maxIntents! });
+      const left = changed.total - changed.used;
+      if (changed.total === changed.before) return `The budget is already ${changed.before} intents: ${changed.used} used, ${left} left.`;
+      return `Budget changed from ${changed.before} to ${changed.total} intents: ${changed.used} used, ${left} left.${
+        changed.run.status === "running" ? "" : changed.run.status === "canceled" ? " The user canceled this run, and only the user can reopen it." : " The run is finished; dispatching an intent reopens it."
+      }`;
+    },
+  });
+
+  tool({
     name: "blackboard_lessons",
     description:
       "List this project's lessons, or adopt or retire one. Adopted lessons reach later runs. Adopt or retire only when the user asks in this conversation, and set fromUser; never adopt a lesson on your own judgment.",
@@ -2763,13 +2797,14 @@ export default async function plugin(bb: BbPluginApi) {
     cancelPendingRetry(intent.id);
     cancelPendingResume(threadId);
     stoppingThreads.add(threadId);
+    let partial: "saved" | "none" | "failed" = "none";
     try {
       try {
         if ((await bb.sdk.threads.get({ threadId })).status !== "idle") await bb.sdk.threads.stop({ threadId });
       } catch (error) {
         bb.log.warn(`could not stop stalled ${threadId}: ${message(error)}`);
       }
-      await savePartial(run, intent);
+      partial = await savePartial(run, intent);
       const blocked = board.finishIntent(intent.id, {
         status: "blocked",
         summary: "",
@@ -2788,7 +2823,13 @@ export default async function plugin(bb: BbPluginApi) {
     if (latest?.status === "running") {
       await notifyPlanner(
         latest,
-        `[Blackboard] Worker for intent #${intent.id} (${oneLine(intent.summary, 120)}) stalled: its thread showed no activity for ${span(quietMs)}, so the intent ended as blocked and its slot is free. Changes it left in its worktree are saved for an intent that resolves it. Dispatch that intent, or drop the work.`,
+        `[Blackboard] Worker for intent #${intent.id} (${oneLine(intent.summary, 120)}) stalled: its thread showed no activity for ${span(quietMs)}, so the intent ended as blocked and its slot is free. ${
+          partial === "saved"
+            ? `The changes it left in its worktree are saved: dispatch an intent with continues: [${intent.id}] to take them over, or drop the work.`
+            : partial === "failed"
+              ? "The changes it left in its worktree could not be read, so they are lost. Dispatch the work again, or drop it."
+              : "It left no changes. Dispatch the work again, or drop it."
+        }`,
         [intent.id],
       );
     }
@@ -3927,6 +3968,11 @@ export default async function plugin(bb: BbPluginApi) {
     return { exitCode: 0, stdout: stdout.endsWith("\n") ? stdout : `${stdout}\n` };
   }
 
+  function budgetChange(changed: { before: number; total: number; used: number }): string {
+    const left = changed.total - changed.used;
+    return `The user changed the intent budget from ${changed.before} to ${changed.total}. ${changed.used} ${changed.used === 1 ? "is" : "are"} used, so ${left} ${left === 1 ? "is" : "are"} left.`;
+  }
+
   function cliRun(id: string): Run {
     const run = board.getRun(id);
     if (!run) throw new PluginCliError(`run ${id} does not exist`, { code: "run_not_found", hint: "Run `bb blackboard runs --all` to list runs." });
@@ -4063,7 +4109,8 @@ export default async function plugin(bb: BbPluginApi) {
                 title: run.title,
                 parallel: run.settings.parallel,
                 wallMs: (run.finishedAt ?? now) - run.createdAt,
-                intents: intents.filter((i) => typeof i.data.startedAt === "number").length,
+                // The same count as the budget line, so a queued intent shows here too.
+                intents: board.countNodes(run.id, "intent", COUNTED_INTENT),
                 done: intents.filter((i) => i.status === "done").length,
                 reviews: new Set(board.listNodes(run.id, "review").map(reviewGroup)).size,
                 ...board.measure(run.id),
@@ -4162,6 +4209,24 @@ export default async function plugin(bb: BbPluginApi) {
               const node = board.addHint(run.id, input.positionals.text.join(" "), "user", null);
               await notifyPlanner(run, `[Blackboard] The user added guidance #${node.id}: ${node.summary}`);
               return out(`Guidance #${node.id} added; the planner was told.`);
+            });
+          },
+        }),
+        budget: cliCommand({
+          summary: "Change a run's intent budget and tell the planner",
+          positionals: [
+            { name: "run", description: "Run id", required: true },
+            { name: "intents", description: `New total, such as 50, or a number to add, such as +20. At most ${MAX_BUDGET}, and not less than the number already used`, required: true },
+          ],
+          async run(input) {
+            return wrap(async () => {
+              const run = cliRun(input.positionals.run);
+              const asked = String(input.positionals.intents).trim();
+              if (!/^\+?\d+$/.test(asked)) throw new BoardError(`"${asked}" is not a budget. Pass a new total, such as 50, or a number to add, such as +20.`);
+              const changed = board.setBudget(run.id, asked.startsWith("+") ? { add: Number(asked.slice(1)) } : { total: Number(asked) });
+              if (changed.total === changed.before) return out(`The budget of ${run.id} is already ${changed.before} intents.`);
+              const told = await notifyPlanner(changed.run, `[Blackboard] ${budgetChange(changed)}`);
+              return out(`Budget of ${run.id}: ${changed.before} -> ${changed.total} intents (${changed.used} used, ${changed.total - changed.used} left)${told ? "; the planner was told." : "; the planner could not be told."}`);
             });
           },
         }),

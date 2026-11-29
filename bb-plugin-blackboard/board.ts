@@ -285,6 +285,8 @@ export type IntentStatus =
   | "unmerged";
 export const LIVE_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging"];
 /** Every status that counts against the run's intent budget. */
+/** The largest intent budget a run can have. */
+export const MAX_BUDGET = 200;
 export const COUNTED_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging", "done", "blocked", "exhausted", "stopped", "unmerged"];
 export const SETTLED_INTENT: readonly IntentStatus[] = [
   "done",
@@ -745,6 +747,22 @@ export class Board {
     return run;
   }
 
+  /**
+   * Changes a run's intent budget to a new total, or by a number of intents.
+   * The budget is the user's limit, so callers must act on the user's word.
+   */
+  setBudget(runId: string, change: { total: number } | { add: number }): { run: Run; before: number; total: number; used: number } {
+    const run = this.requireRun(runId);
+    const before = run.settings.maxIntents;
+    const used = this.countNodes(runId, "intent", COUNTED_INTENT);
+    const total = "total" in change ? change.total : before + change.add;
+    if (!Number.isInteger(total)) throw new BoardError("the budget must be a whole number of intents");
+    if (total > MAX_BUDGET) throw new BoardError(`a run's budget is at most ${MAX_BUDGET} intents, and ${total} was asked for`);
+    if (total < 1 || total < used) throw new BoardError(`run ${runId} has already used ${used} intents, so its budget cannot be ${total}`);
+    if (total === before) return { run, before, total, used };
+    return { run: this.updateRun(runId, { settings: { ...run.settings, maxIntents: total } }), before, total, used };
+  }
+
   /** Reopens a finished run. Used when the user adds a goal or work. */
   reopen(runId: string, origin: string): Run {
     const run = this.assertReopenable(runId, origin);
@@ -1058,7 +1076,7 @@ export class Board {
     const used = this.countNodes(runId, "intent", COUNTED_INTENT);
     if (used + specs.length > run.settings.maxIntents) {
       throw new BoardError(
-        `the run's budget is ${run.settings.maxIntents} intents and ${used} are used. Verify what exists and finish the run, or ask the user to raise the budget.`,
+        `the run's budget is ${run.settings.maxIntents} intents and ${used} are used. Verify what exists and finish the run, or tell the user what is left to do and ask for a larger budget. When the user agrees in your thread, call blackboard_set_budget with fromUser: true. The user can also run \`bb blackboard budget ${runId} +10\`.`,
       );
     }
     const live = this.listNodes(runId, "intent", { statuses: [...LIVE_INTENT, "unmerged"] });
