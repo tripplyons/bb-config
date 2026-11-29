@@ -1,4 +1,9 @@
 {
+  "agent-memory": {
+    "directory": "~/.agents/memory",
+    "injectIndex": true,
+    "childThreads": false
+  },
   "ask-user-question": {
     "questionTimeout": "30 minutes"
   },
