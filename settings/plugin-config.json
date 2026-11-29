@@ -17,12 +17,21 @@
     "skillCreator": true,
     "submitPlugin": true
   },
+  "blackboard": {
+    "parallel": 3,
+    "maxIntents": 30,
+    "checks": "once",
+    "review": true,
+    "workerVisibility": "visible",
+    "lessons": "adopted",
+    "stallNudge": true
+  },
   "connect": {
     "remoteAccess": true,
     "sendRemoteInstructions": true
   },
   "provider-claude-code": {
-    "memoryEnabled": true,
+    "memoryEnabled": false,
     "subagentsDisabled": false,
     "workflowsDisabled": false,
     "disable1MContext": false,
@@ -33,7 +42,7 @@
     "commandDescriptionsEnabled": false
   },
   "provider-codex": {
-    "memoryEnabled": true,
+    "memoryEnabled": false,
     "subagentsDisabled": false
   },
   "provider-retry": {
