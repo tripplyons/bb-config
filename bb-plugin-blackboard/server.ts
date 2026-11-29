@@ -27,11 +27,13 @@ import {
   clip,
   defaultRunSettings,
   describeTarget,
+  dispatchLimit,
   emptyTarget,
   oneLine,
 } from "./board.js";
 import * as git from "./git.js";
 import { FACT_LIMIT, rpcContract, type BoardView, type NodeView } from "./rpc.js";
+import { intentTimes, span, table, tokenCount } from "./format.js";
 import {
   DATA_NOTICE,
   START_INSTRUCTIONS,
@@ -293,6 +295,18 @@ export default async function plugin(bb: BbPluginApi) {
       default: 20,
       experimental_schema: z.number().int().min(0).max(600),
     },
+    mergeBatch: {
+      type: "number",
+      label: "Most patches the merge queue checks in one run of the smoke check (1 checks each patch alone)",
+      default: 8,
+      experimental_schema: z.number().int().min(1).max(MAX_PARALLEL),
+    },
+    stallMinutes: {
+      type: "number",
+      label: "Minutes without activity before a running intent counts as stalled (0 turns the watchdog off)",
+      default: 30,
+      experimental_schema: z.number().int().min(0).max(1440),
+    },
     maxIntents: {
       type: "number",
       label: "Default intent budget per run",
@@ -456,6 +470,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function requireWorker(threadId: string): Promise<{ run: Run; intent: BoardNode }> {
     const role = await resolveRole(threadId);
     if (role?.role !== "worker") throw new BoardError("only a Blackboard worker thread can use this tool");
+    touch(threadId);
     const intent = board.requireNode(role.intent.id, undefined, "intent");
     if (intent.status === "merging") {
       throw new BoardError(`your intent #${intent.id} is in the merge queue. End your turn; a message arrives if the smoke check fails.`);
@@ -475,6 +490,8 @@ export default async function plugin(bb: BbPluginApi) {
   // ------------------------------------------------------------ thread messaging
 
   async function sendText(threadId: string, text: string, mode: "steer-if-active" = "steer-if-active"): Promise<void> {
+    // A thread that was just given work is not stalled.
+    touch(threadId);
     await bb.sdk.threads.send({
       threadId,
       mode,
@@ -784,6 +801,11 @@ export default async function plugin(bb: BbPluginApi) {
     if (!run || run.status !== "running") return [];
     const { ready } = board.readyIntents(runId);
     if (!ready.length) return [];
+    // New workers would meet the same provider limit that paused the run.
+    if (pausedUntil(run)) {
+      armBackoff(runId);
+      return [];
+    }
     run = await ensureWorkspace(run);
     // The merge queue needs to know whether the checkout passes the smoke check before any work lands.
     if (run.settings.mergeGate && run.settings.smokeCheck && run.settings.workspace === "worktree" && !run.stats.checkoutSmoke && !probed.has(run.id)) {
@@ -863,6 +885,15 @@ export default async function plugin(bb: BbPluginApi) {
       if (result.status !== "refused") {
         board.savePatch(run.id, BASE(intent.id), newBase);
         board.updateNode(intent.id, { data: { syncs: Number(board.getNode(intent.id)?.data.syncs ?? 0) + 1, syncedAt: Date.now() } });
+        // The files this worker and other work both changed are where the plan had two intents meet.
+        const moved = new Set(git.movedPaths(oldBase, newBase));
+        const met = result.files.filter((file) => moved.has(file));
+        if (met.length) {
+          const marked = result.status === "conflicts" ? await git.conflictMarkers(worktree, met) : [];
+          const conflicts = result.status === "rejects" ? met : met.filter((file) => marked.includes(file));
+          board.noteContention(run.id, intent.id, conflicts, "conflicts");
+          board.noteContention(run.id, intent.id, met.filter((file) => !conflicts.includes(file)), "merges");
+        }
       }
       return { moved: true, result } as const;
     });
@@ -878,148 +909,256 @@ export default async function plugin(bb: BbPluginApi) {
     return `Your changes conflict with it in ${marked.length ? marked.join(", ") : "some files"}. Resolve every <<<<<<< block: \`ours\` is the checkout and \`theirs\` is your change. Keep what both sides intend.${setup}`;
   }
 
-  const GATE_CONCURRENCY = 4;
   const GATE_FAILURE_LIMIT = 2;
-  const gates = new Map<string, { active: number; waiting: number[] }>();
+  /** Times one patch may pass the check and then fail to apply before the planner decides. */
+  const GATE_CONFLICT_LIMIT = 3;
+  const gates = new Map<string, { running: boolean; waiting: number[] }>();
 
   /** Puts a merging intent in line for the smoke check on its patch. */
   function scheduleGate(runId: string, intentId: number): void {
-    const state = gates.get(runId) ?? { active: 0, waiting: [] };
+    const state = gates.get(runId) ?? { running: false, waiting: [] };
     gates.set(runId, state);
     if (!state.waiting.includes(intentId)) state.waiting.push(intentId);
-    drainGates(runId);
+    void drainGates(runId);
   }
 
-  function drainGates(runId: string): void {
+  /**
+   * Works through a run's merge queue, one batch at a time. A batch is every
+   * patch that waits when the batch before it ends, so the queue keeps pace
+   * with any number of workers. Each batch is checked on top of the checkout
+   * that the batch before it left, so a passing batch leaves the checkout in
+   * a state the smoke check has already seen.
+   */
+  async function drainGates(runId: string): Promise<void> {
     const state = gates.get(runId);
-    if (!state || disposed) return;
-    while (state.active < GATE_CONCURRENCY && state.waiting.length) {
-      const intentId = state.waiting.shift()!;
-      state.active += 1;
-      void runGate(runId, intentId)
-        .catch((error) => bb.log.warn(`merge queue for intent #${intentId} failed: ${message(error)}`))
-        .finally(() => {
-          state.active -= 1;
-          drainGates(runId);
-        });
+    if (!state || state.running || disposed) return;
+    state.running = true;
+    try {
+      while (state.waiting.length && !disposed) {
+        const batch = state.waiting.splice(0, Math.max(1, Number(settings.mergeBatch) || 1));
+        try {
+          await runBatch(runId, batch);
+        } catch (error) {
+          bb.log.warn(`merge queue for intents ${batch.map((id) => `#${id}`).join(", ")} failed: ${message(error)}`);
+          if (disposed) return;
+          // Nothing else would move these intents again, so the planner decides.
+          for (const id of batch) {
+            if (board.getRun(runId)?.status === "running" && board.getNode(id)?.status === "merging") {
+              await leaveUnmerged(runId, id, `the merge queue failed on this patch: ${oneLine(message(error), 400)}`);
+            }
+          }
+        }
+      }
+    } finally {
+      state.running = false;
+    }
+  }
+
+  /** The run and intent while the intent still waits in the merge queue. */
+  function mergingIntent(runId: string, intentId: number): { run: Run; intent: BoardNode } | null {
+    const run = board.getRun(runId);
+    const intent = board.getNode(intentId);
+    return run?.status === "running" && intent?.status === "merging" ? { run, intent } : null;
+  }
+
+  /** Ends a merging intent as unmerged, for the planner to decide. */
+  async function leaveUnmerged(runId: string, intentId: number, integrationError: string, extra: Record<string, unknown> = {}): Promise<void> {
+    const worker = String(board.getNode(intentId)?.data.finishedBy ?? `intent #${intentId}`);
+    const unmerged = board.finishIntent(intentId, { status: "unmerged", summary: "", origin: worker, extra: { integrationError, ...extra } });
+    await archiveWhenIdle(unmerged);
+    await pump(runId);
+  }
+
+  interface GateMember {
+    id: number;
+    worktree: string;
+    patch: Buffer;
+  }
+
+  /**
+   * Brings the first worktree of a batch up to the checkout, so the smoke
+   * check runs on what the checkout will hold. False when the intent left
+   * the queue instead: its changes conflict with work that landed, or the
+   * checkout already holds them.
+   */
+  async function prepareLead(runId: string, lead: GateMember, root: string): Promise<boolean> {
+    const start = mergingIntent(runId, lead.id);
+    if (!start) return false;
+    if (start.intent.data.overlaid) {
+      // A reload interrupted a batch and left other patches on this worktree.
+      await git.restore(lead.worktree, board.getPatch(runId, BASE(lead.id)), lead.patch);
+      board.updateNode(lead.id, { data: { overlaid: null } });
+    }
+    const synced = await syncWorktree(start.run, start.intent, lead.worktree, root);
+    const after = mergingIntent(runId, lead.id);
+    if (!after) return false;
+    if (!synced.moved) return true;
+    if (synced.result.status === "clean") {
+      // The three-way merge needed no help: check the merged result.
+      const collected = await git.collect(lead.worktree, root, board.getPatch(runId, BASE(lead.id)));
+      board.savePatch(runId, WORK(lead.id), collected.patch);
+      board.updateNode(lead.id, { data: { files: collected.files, patch: Boolean(collected.patch) } });
+      if (collected.patch) {
+        lead.patch = collected.patch;
+        return true;
+      }
+      // The checkout already holds every change.
+      board.finishIntent(lead.id, { status: "unmerged", summary: "", origin: String(after.intent.data.finishedBy ?? `intent #${lead.id}`), quiet: true });
+      await archiveWhenIdle(settleIntegrated(lead.id, { noticeAt: Date.now() }));
+      await pump(runId);
+      return false;
+    }
+    const advice = synced.result.status === "refused" ? null : await conflictAdvice(after.run, lead.worktree, synced.result);
+    if (!advice || !after.intent.threadId) {
+      await leaveUnmerged(runId, lead.id, "the patch does not apply to the checkout as it is now, and its worker cannot merge it");
+      return false;
+    }
+    board.reopenIntent(lead.id);
+    try {
+      await sendText(
+        after.intent.threadId,
+        `[Blackboard] Other work reached the checkout before the smoke check ran on your changes, so your intent is open again. Your worktree now holds the current checkout with your changes on top. ${advice} Then run your checks and call blackboard_finish_intent again.`,
+        "steer-if-active",
+      );
+    } catch (error) {
+      await leaveUnmerged(runId, lead.id, `the patch does not apply to the checkout, and its worker could not be told: ${message(error)}`);
+    }
+    return false;
+  }
+
+  /** Gives a patch that failed the smoke check alone back to its worker, or to the planner after the second failure. */
+  async function failGate(runId: string, member: GateMember, command: string, result: git.SmokeResult): Promise<void> {
+    const live = mergingIntent(runId, member.id);
+    if (!live) return;
+    board.updateNode(member.id, { data: { gate: result } });
+    const failures = Number(live.intent.data.gateFailures ?? 0) + 1;
+    if (failures >= GATE_FAILURE_LIMIT || !live.intent.threadId) {
+      await leaveUnmerged(
+        runId,
+        member.id,
+        `the smoke check \`${command}\` failed on this patch ${failures} time${failures === 1 ? "" : "s"} (exit ${result.exitCode}): ${oneLine(result.tail.slice(-400), 400)}`,
+        { gateFailures: failures },
+      );
+      return;
+    }
+    board.reopenIntent(member.id, { gateFailures: failures });
+    const setup = live.run.settings.setup ? ` If it fails because dependencies are stale, run the setup command \`${live.run.settings.setup}\` first.` : "";
+    try {
+      await sendText(
+        live.intent.threadId,
+        `[Blackboard] The smoke check \`${command}\` failed (exit ${result.exitCode}) on your changes, in your worktree, so they were not applied to the checkout. Your intent is open again. Your worktree holds the current work plus your changes. Fix the failure, run the check yourself until it passes, and call blackboard_finish_intent again.${setup} If your changes did not cause it, finish as blocked and say so in the handover.\n\n${clip(result.tail, 1500)}`,
+        "steer-if-active",
+      );
+    } catch (error) {
+      await leaveUnmerged(runId, member.id, `the smoke check \`${command}\` failed on this patch, and its worker could not be told: ${message(error)}`, { gateFailures: failures });
     }
   }
 
   /**
-   * The merge queue for one intent. Its worktree holds the checkout as it
-   * was when the worker finished, plus the worker's changes. The smoke check
-   * runs there. On a pass the patch goes to the checkout. On a failure the
-   * worker gets the output and its intent back, and after the second failure
-   * the intent stays unmerged for the planner.
+   * One batch of the merge queue. The first intent's worktree is brought up
+   * to the checkout, the other patches are put on top of it, and the smoke
+   * check runs once on all of them. On a pass every patch goes to the
+   * checkout, which then holds exactly what was checked. On a failure the
+   * batch is split in two and each half is checked in turn, until the patch
+   * at fault stands alone and goes back to its worker. After the second
+   * failure of one patch the intent stays unmerged for the planner.
    */
-  async function runGate(runId: string, intentId: number): Promise<void> {
-    const merging = () => {
-      const run = board.getRun(runId);
-      const intent = board.getNode(intentId);
-      return run?.status === "running" && intent?.status === "merging" ? { run, intent } : null;
-    };
-    const start = merging();
-    if (!start) return;
-    const command = start.run.settings.smokeCheck;
-    const worktree = start.intent.data.worktreePath ? String(start.intent.data.worktreePath) : null;
-    const root = await checkoutRoot(start.run);
-    const patch = board.getPatch(runId, WORK(intentId));
-    const worker = String(start.intent.data.finishedBy ?? `intent #${intentId}`);
-    const leave = async (integrationError: string, extra: Record<string, unknown> = {}) => {
-      const unmerged = board.finishIntent(intentId, { status: "unmerged", summary: "", origin: worker, extra: { integrationError, ...extra } });
-      await archiveWhenIdle(unmerged);
-      await pump(runId);
-    };
-    if (!command || !worktree || !root || !patch) {
-      await leave("the merge queue could not find the worktree, the checkout, or the patch");
+  async function runBatch(runId: string, ids: number[]): Promise<void> {
+    const run = board.getRun(runId);
+    if (!run || run.status !== "running" || disposed) return;
+    const command = run.settings.smokeCheck;
+    const root = await checkoutRoot(run);
+    const members: GateMember[] = [];
+    for (const id of ids) {
+      const live = mergingIntent(runId, id);
+      if (!live) continue;
+      const worktree = live.intent.data.worktreePath ? String(live.intent.data.worktreePath) : null;
+      const patch = board.getPatch(runId, WORK(id));
+      if (!command || !worktree || !root || !patch) {
+        await leaveUnmerged(runId, id, "the merge queue could not find the worktree, the checkout, or the patch");
+        continue;
+      }
+      members.push({ id, worktree, patch });
+    }
+    const lead = members[0];
+    if (!lead || !command || !root) return;
+    const rest = members.slice(1);
+    if (!(await prepareLead(runId, lead, root))) {
+      await runBatch(runId, rest.map((m) => m.id));
       return;
     }
-    const result = await git.smoke(worktree, command);
+
+    // A patch that does not fit on top of the others waits for the next batch, where the worktree merge can help.
+    const stacked: GateMember[] = [lead];
+    const deferred: GateMember[] = [];
+    if (rest.length) board.updateNode(lead.id, { data: { overlaid: true } });
+    for (const other of rest) {
+      if (!mergingIntent(runId, other.id)) continue;
+      if (await git.overlay(lead.worktree, other.patch)) stacked.push(other);
+      else deferred.push(other);
+    }
+    const result = await git.smoke(lead.worktree, command);
+    // After a reload, prepareLead finds the mark and takes the other patches off.
     if (disposed) return;
-    const after = merging();
-    if (!after) return;
-    board.updateNode(intentId, { data: { gate: result } });
+    if (rest.length) {
+      await git.restore(lead.worktree, board.getPatch(runId, BASE(lead.id)), lead.patch);
+      board.updateNode(lead.id, { data: { overlaid: null } });
+    }
+    if (board.getRun(runId)?.status !== "running") return;
+    board.bumpStats(runId, { gateChecks: 1 });
+
     if (result.status === "failed") {
-      const failures = Number(after.intent.data.gateFailures ?? 0) + 1;
-      const tail = clip(result.tail, 1500);
-      if (failures >= GATE_FAILURE_LIMIT || !after.intent.threadId) {
-        await leave(`the smoke check \`${command}\` failed on this patch ${failures} time${failures === 1 ? "" : "s"} (exit ${result.exitCode}): ${oneLine(result.tail.slice(-400), 400)}`, {
-          gateFailures: failures,
-        });
-        return;
+      if (stacked.length === 1) {
+        await failGate(runId, lead, command, result);
+      } else {
+        board.bumpStats(runId, { gateBisects: 1 });
+        const half = Math.ceil(stacked.length / 2);
+        await runBatch(runId, stacked.slice(0, half).map((m) => m.id));
+        await runBatch(runId, stacked.slice(half).map((m) => m.id));
       }
-      board.reopenIntent(intentId, { gateFailures: failures });
-      const setup = after.run.settings.setup ? ` If it fails because dependencies are stale, run the setup command \`${after.run.settings.setup}\` first.` : "";
-      try {
-        await sendText(
-          after.intent.threadId,
-          `[Blackboard] The smoke check \`${command}\` failed (exit ${result.exitCode}) on your changes, in your worktree, so they were not applied to the checkout. Your intent is open again. Your worktree holds the current work plus your changes. Fix the failure, run the check yourself until it passes, and call blackboard_finish_intent again.${setup} If your changes did not cause it, finish as blocked and say so in the handover.\n\n${tail}`,
-          "steer-if-active",
-        );
-      } catch (error) {
-        await leave(`the smoke check \`${command}\` failed on this patch, and its worker could not be told: ${message(error)}`, { gateFailures: failures });
-      }
-      return;
-    }
-    // Passed. Apply the patch, and learn whether the checkout moved under the check.
-    const baseline = after.run.baselineCommit!;
-    const applied = await withRunLock(runId, async () => {
-      if (!merging()) return null;
-      const moved = !sameBytes(board.getPatch(runId, BASE(intentId)), await git.snapshot(root, baseline));
-      return { moved, outcome: await git.integrate(root, patch) };
-    });
-    if (!applied) return;
-    if (applied.outcome.status === "conflict") {
-      // Other work landed during the check and now conflicts. The worker merges it.
-      const error = applied.outcome.error;
-      let advice: string | null = null;
-      try {
-        const synced = await syncWorktree(after.run, after.intent, worktree, root);
-        if (!merging()) return;
-        if (synced.moved && synced.result.status === "clean") {
-          // The three-way merge found no conflict after all: check the merged result.
-          const collected = await git.collect(worktree, root, board.getPatch(runId, BASE(intentId)));
-          board.savePatch(runId, WORK(intentId), collected.patch);
-          board.updateNode(intentId, { data: { files: collected.files, patch: Boolean(collected.patch) } });
-          if (collected.patch) {
-            scheduleGate(runId, intentId);
-            return;
-          }
-          // The checkout already holds every change.
-          board.finishIntent(intentId, { status: "unmerged", summary: "", origin: worker, quiet: true });
-          await archiveWhenIdle(settleIntegrated(intentId, { noticeAt: Date.now() }));
-          await pump(runId);
-          return;
+    } else {
+      // Passed. Apply the patches, and learn whether the checkout moved under the check.
+      const baseline = run.baselineCommit!;
+      const applied = await withRunLock(runId, async () => {
+        const moved = !sameBytes(board.getPatch(runId, BASE(lead.id)), await git.snapshot(root, baseline));
+        const outcomes: Array<{ member: GateMember; outcome: git.IntegrateResult }> = [];
+        for (const member of stacked) {
+          if (mergingIntent(runId, member.id)) outcomes.push({ member, outcome: await git.integrate(root, member.patch) });
         }
-        if (synced.moved && synced.result.status !== "refused") advice = await conflictAdvice(after.run, worktree, synced.result);
-      } catch (syncError) {
-        bb.log.warn(`could not sync intent #${intentId} after a conflict: ${message(syncError)}`);
+        return { moved, outcomes };
+      });
+      const landed = applied.outcomes.filter((o) => o.outcome.status !== "conflict").map((o) => o.member);
+      // The check ran on exactly what the checkout now holds, unless something
+      // else changed the checkout meanwhile or a patch of the batch stayed out.
+      const stale = applied.moved || landed.length !== stacked.length || Boolean(smokeState.get(runId)?.running);
+      const together = stacked.length > 1 ? { gateBatch: stacked.map((m) => m.id) } : {};
+      const done: BoardNode[] = [];
+      for (const member of landed) {
+        const worker = String(board.getNode(member.id)?.data.finishedBy ?? `intent #${member.id}`);
+        board.updateNode(member.id, { data: { gate: result, ...together } });
+        board.finishIntent(member.id, { status: "unmerged", summary: "", origin: worker, quiet: true });
+        done.push(settleIntegrated(member.id, { noticeAt: Date.now(), ...(stale ? {} : { smoke: result }) }));
       }
-      if (!advice || !after.intent.threadId) {
-        await leave(`the patch does not apply to the checkout: ${oneLine(error, 600)}`);
-        return;
+      if (landed.length) {
+        board.bumpStats(runId, { gateLanded: landed.length, ...(stale ? {} : { checkoutSmoke: { status: "passed" as const, at: result.at } }) });
+        if (stale) scheduleSmoke(runId, landed.at(-1)!.id);
       }
-      board.reopenIntent(intentId);
-      try {
-        await sendText(
-          after.intent.threadId,
-          `[Blackboard] Your changes passed the smoke check, but other work reached the checkout while it ran, so your intent is open again. Your worktree now holds the current checkout with your changes on top. ${advice} Then run your checks and call blackboard_finish_intent again.`,
-          "steer-if-active",
-        );
-      } catch (sendError) {
-        await leave(`the patch does not apply to the checkout, and its worker could not be told: ${message(sendError)}`);
+      for (const { member, outcome } of applied.outcomes) {
+        if (outcome.status !== "conflict") continue;
+        // Something outside the queue changed the checkout during the check. The next batch merges it in the worktree.
+        const conflicts = Number(board.getNode(member.id)?.data.gateConflicts ?? 0) + 1;
+        board.noteContention(runId, member.id, git.failedPaths(outcome.error), "conflicts");
+        if (conflicts >= GATE_CONFLICT_LIMIT) {
+          await leaveUnmerged(runId, member.id, `the patch does not apply to the checkout: ${oneLine(outcome.error, 600)}`, { gateConflicts: conflicts });
+        } else {
+          board.updateNode(member.id, { data: { gateConflicts: conflicts } });
+          deferred.push(member);
+        }
       }
-      return;
+      for (const node of done) await archiveWhenIdle(node);
+      await pump(runId);
     }
-    board.finishIntent(intentId, { status: "unmerged", summary: "", origin: worker, quiet: true });
-    // The check ran on exactly what the checkout now holds, unless other work
-    // landed meanwhile or a check of an older state is still running.
-    const stale = applied.moved || Boolean(smokeState.get(runId)?.running);
-    const done = settleIntegrated(intentId, { noticeAt: Date.now(), ...(stale ? {} : { smoke: result }) });
-    if (stale) scheduleSmoke(runId, intentId);
-    else board.bumpStats(runId, { checkoutSmoke: { status: "passed", at: result.at } });
-    await archiveWhenIdle(done);
-    await pump(runId);
+    if (deferred.length) await runBatch(runId, deferred.map((m) => m.id));
   }
 
   /** Archives a finished worker's thread unless a turn is still running; the idle event archives it then. */
@@ -1103,6 +1242,7 @@ export default async function plugin(bb: BbPluginApi) {
     const result = patch ? await withRunLock(run.id, () => git.integrate(root!, patch)) : ({ status: "applied" } as const);
     if (result.status === "conflict") {
       board.updateNode(intentId, { data: { integrationError: `the patch does not apply to the checkout: ${oneLine(result.error, 600)}`, ...notice } });
+      board.noteContention(run.id, intentId, git.failedPaths(result.error), "conflicts");
       return { ok: false, message: result.error };
     }
     settleIntegrated(intentId, notice);
@@ -1371,7 +1511,7 @@ export default async function plugin(bb: BbPluginApi) {
           mergeGate: run.settings.mergeGate,
         },
       },
-      measure: board.measure(run.id),
+      measure: { ...board.measure(run.id), pausedUntil: run.status === "running" ? pausedUntil(run) : null },
       nodes: nodes.map(nodeView),
       facts: board.listNodes(run.id, "fact", { order: "desc", limit: FACT_LIMIT }).map(nodeView),
       factCount: board.countNodes(run.id, "fact"),
@@ -1679,23 +1819,26 @@ export default async function plugin(bb: BbPluginApi) {
   tool({
     name: "blackboard_dispatch",
     description:
-      "Queue up to 4 new intents. Each becomes a worker thread in its own worktree when its dependencies are done and a slot is free. Refuses an intent that repeats a live one, writes that overlap a concurrent intent, and check intents beyond the run's check mode.",
+      "Queue new intents: as many per call as the run has worker slots, and at least 4. Each becomes a worker thread in its own worktree when its dependencies are done and a slot is free. Refuses an intent that repeats a live one, writes that overlap a concurrent intent, and check intents beyond the run's check mode.",
     labels: ["Dispatching intents", "Dispatched intents"],
-    parameters: z.object({ intents: z.array(intentSchema).min(1).max(4) }),
+    parameters: z.object({ intents: z.array(intentSchema).min(1).max(dispatchLimit(MAX_PARALLEL)) }),
     async execute(params, ctx) {
       const run = await requirePlanner(ctx.threadId);
       const added = board.addIntents(run.id, params.intents, "planner");
       board.updateRun(run.id, { nudgeFingerprint: null });
       const started = await pump(run.id);
       const byId = new Map(started.map((s) => [s.intent.id, s]));
-      return added
-        .map((intent) => {
-          const s = byId.get(intent.id);
-          if (s?.threadId) return `#${intent.id} started: @thread:${s.threadId}`;
-          if (s?.error) return `#${intent.id} could not start: ${s.error}`;
-          return `#${intent.id} queued (waits for dependencies or a free slot)`;
-        })
-        .join("\n");
+      const paused = pausedUntil(board.requireRun(run.id));
+      const lines = added.map((intent) => {
+        const s = byId.get(intent.id);
+        if (s?.threadId) return `#${intent.id} started: @thread:${s.threadId}`;
+        if (s?.error) return `#${intent.id} could not start: ${s.error}`;
+        return `#${intent.id} queued (waits for ${paused ? "the pause to end, " : ""}dependencies or a free slot)`;
+      });
+      if (paused) {
+        lines.push(`Dispatch is paused for ${span(paused - Date.now())} more, because several threads hit a provider limit close together. Queued intents start by themselves when the pause ends.`);
+      }
+      return lines.join("\n");
     },
   });
 
@@ -2331,7 +2474,7 @@ export default async function plugin(bb: BbPluginApi) {
         board.markMerging(intent.id, { summary: params.summary, output: params.output, origin, extra: base });
         scheduleGate(run.id, intent.id);
         await pump(run.id);
-        return `Your changes are in the merge queue: the smoke check \`${run.settings.smokeCheck}\` runs on them in your worktree, and they reach the checkout when it passes. Change nothing more. ${end} If the check fails, its output arrives as a new message and your intent opens again.`;
+        return `Your changes are in the merge queue: the smoke check \`${run.settings.smokeCheck}\` runs on them, alone or together with other finished patches, and they reach the checkout when it passes. Change nothing more in your worktree. ${end} If the check fails on your changes, its output arrives as a new message and your intent opens again.`;
       }
       board.finishIntent(intent.id, { status: "unmerged", summary: params.summary, output: params.output, origin, quiet: true, extra: base });
       const result = await integrateIntent(run, intent.id, { notify: true });
@@ -2418,6 +2561,10 @@ export default async function plugin(bb: BbPluginApi) {
   const NETWORK_RETRY_DELAYS_MS = [60_000, 300_000, 600_000] as const;
   const TRANSIENT_ERROR_CATEGORIES = new Set(["overloaded", "connection-failed", "stream-disconnected", "internal"]);
   const NETWORK_ERROR_CATEGORIES = new Set(["connection-failed", "stream-disconnected"]);
+  const LIMIT_ERROR_CATEGORIES = new Set(["overloaded", "rate-limit"]);
+  const LIMIT_ERROR_PATTERN = /\b(overloaded|rate[\s_-]?limit(?:ed|s)?|too many requests|429|529)\b/i;
+  /** A thread that met a provider limit waits longer between tries than one that met another transient error. */
+  const LIMIT_RETRY_DELAYS_MS = [60_000, 300_000, 600_000] as const;
   const GENERIC_ERROR_PATTERN =
     /^(provider error|unknown error|turn failed|error|failed|request failed|api error|internal error|an error occurred|something went wrong)\.?$/i;
   const NETWORK_ERROR_PATTERN =
@@ -2508,7 +2655,188 @@ export default async function plugin(bb: BbPluginApi) {
     questionReminders.clear();
     for (const timer of digestTimers.values()) clearTimeout(timer);
     digestTimers.clear();
+    for (const timer of backoffTimers.values()) clearTimeout(timer);
+    backoffTimers.clear();
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
   });
+
+  // ------------------------------------------------------------ provider limits
+
+  // A thread that meets a provider limit retries by itself. When several
+  // threads of one run meet it within a minute, starting more workers only
+  // adds failures, so the run starts none for a while. Running workers go on.
+  const BACKOFF_WINDOW_MS = 60_000;
+  /** How long dispatch pauses: longer each time the limit comes back soon after a pause. */
+  const BACKOFF_STEPS_MS = [120_000, 300_000, 600_000, 1_200_000] as const;
+  const BACKOFF_MEMORY_MS = 600_000;
+  const limitHits = new Map<string, Array<{ threadId: string; at: number }>>();
+  const backoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /** When the run's pause of dispatch ends, or null when dispatch is open. */
+  function pausedUntil(run: Run): number | null {
+    const until = run.stats.backoff?.until ?? 0;
+    return until > Date.now() ? until : null;
+  }
+
+  /** Starts queued intents when the pause ends. */
+  function armBackoff(runId: string): void {
+    if (disposed || backoffTimers.has(runId)) return;
+    const run = board.getRun(runId);
+    const until = run?.status === "running" ? pausedUntil(run) : null;
+    if (!until) return;
+    const timer = setTimeout(() => {
+      backoffTimers.delete(runId);
+      if (disposed) return;
+      // A pause that was made longer meanwhile arms the timer again inside pump.
+      void pump(runId).catch((error) => bb.log.warn(`could not resume dispatch of ${runId}: ${message(error)}`));
+    }, until - Date.now() + 50);
+    timer.unref?.();
+    backoffTimers.set(runId, timer);
+  }
+
+  /** Counts a thread that met a provider limit, and pauses dispatch when several did within a minute. */
+  function noteLimitHit(run: Run, threadId: string, cause: string): void {
+    const now = Date.now();
+    const hits = (limitHits.get(run.id) ?? []).filter((hit) => now - hit.at < BACKOFF_WINDOW_MS && hit.threadId !== threadId);
+    hits.push({ threadId, at: now });
+    limitHits.set(run.id, hits);
+    if (hits.length < (run.settings.parallel >= 6 ? 3 : 2)) return;
+    limitHits.delete(run.id);
+    const last = run.stats.backoff ?? null;
+    const reason = oneLine(cause, 160);
+    if (last && last.until > now) {
+      // The limit holds during the pause: keep dispatch closed for a full step from now.
+      board.bumpStats(run.id, { backoff: { ...last, until: Math.max(last.until, now + BACKOFF_STEPS_MS[last.level]!), reason } });
+      return;
+    }
+    const level = last && now - last.until < BACKOFF_MEMORY_MS ? Math.min(last.level + 1, BACKOFF_STEPS_MS.length - 1) : 0;
+    const length = BACKOFF_STEPS_MS[level]!;
+    board.bumpStats(run.id, { backoff: { until: now + length, level, reason }, backoffs: 1 });
+    bb.log.info(`run ${run.id}: ${hits.length} threads met a provider limit within a minute; dispatch is paused for ${span(length)}: ${reason}`);
+    armBackoff(run.id);
+  }
+
+  // ------------------------------------------------------------ stall watchdog
+
+  // A running intent whose thread shows no activity is never heard from
+  // again: no idle event, no failure, and its slot stays taken. The watchdog
+  // ends such an intent as blocked, keeps its partial changes, and tells the
+  // planner. An intent that is active but runs far longer than the others is
+  // only reported, because the plugin cannot tell slow work from lost work.
+  const WATCHDOG_INTERVAL_MS = 60_000;
+  const SLOW_FACTOR = 4;
+  const SLOW_MIN_SAMPLES = 3;
+  const bootAt = Date.now();
+  /** When each thread last called a tool or changed state, as far as this process saw. */
+  const activityAt = new Map<string, number>();
+  let watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  let watching = false;
+
+  function touch(threadId: string): void {
+    activityAt.set(threadId, Date.now());
+  }
+
+  /** The newest sign of life from an intent's worker. */
+  async function lastActivity(intent: BoardNode): Promise<number> {
+    const at = (key: string) => (typeof intent.data[key] === "number" ? Number(intent.data[key]) : 0);
+    // A retry or resume that is still to come counts as activity until it happens.
+    const known = Math.max(at("startedAt"), at("syncedAt"), at("nextRetryAt"), at("interruptedResumedAt"), activityAt.get(intent.threadId ?? "") ?? 0);
+    let newestEvent: number | null = null;
+    try {
+      const rows = await bb.sdk.threads.events.list({ threadId: intent.threadId!, order: "desc", limit: "1" });
+      const created = (rows[0] as { createdAt?: unknown } | undefined)?.createdAt;
+      if (typeof created === "number") newestEvent = created;
+    } catch {
+      // Without events, the plugin vouches only for the time since it loaded.
+    }
+    return Math.max(known, newestEvent ?? bootAt);
+  }
+
+  async function endStalled(runId: string, intentId: number, quietMs: number): Promise<void> {
+    const run = board.getRun(runId);
+    const intent = board.getNode(intentId);
+    if (!run || run.status !== "running" || !intent || intent.status !== "running" || !intent.threadId) return;
+    const threadId = intent.threadId;
+    cancelPendingRetry(intent.id);
+    cancelPendingResume(threadId);
+    stoppingThreads.add(threadId);
+    try {
+      try {
+        if ((await bb.sdk.threads.get({ threadId })).status !== "idle") await bb.sdk.threads.stop({ threadId });
+      } catch (error) {
+        bb.log.warn(`could not stop stalled ${threadId}: ${message(error)}`);
+      }
+      await savePartial(run, intent);
+      const blocked = board.finishIntent(intent.id, {
+        status: "blocked",
+        summary: "",
+        origin: "blackboard",
+        error: `the worker stalled: its thread showed no activity for ${span(quietMs)}`,
+        extra: { stalledAt: Date.now() },
+      });
+      await archiveChildThread(blocked);
+    } finally {
+      stoppingThreads.delete(threadId);
+    }
+    activityAt.delete(threadId);
+    board.bumpStats(runId, { stalls: 1 });
+    bb.log.info(`run ${runId}: intent #${intent.id} (${threadId}) stalled after ${span(quietMs)} without activity`);
+    const latest = board.getRun(runId);
+    if (latest?.status === "running") {
+      await notifyPlanner(
+        latest,
+        `[Blackboard] Worker for intent #${intent.id} (${oneLine(intent.summary, 120)}) stalled: its thread showed no activity for ${span(quietMs)}, so the intent ended as blocked and its slot is free. Changes it left in its worktree are saved for an intent that resolves it. Dispatch that intent, or drop the work.`,
+        [intent.id],
+      );
+    }
+    await pump(runId);
+  }
+
+  async function watchStalls(): Promise<void> {
+    const limitMs = Math.max(0, Number(settings.stallMinutes) || 0) * 60_000;
+    if (!limitMs || watching || disposed) return;
+    watching = true;
+    try {
+      for (const run of board.listRuns({ includeFinished: false })) {
+        if (run.status !== "running") continue;
+        const running = board.listNodes(run.id, "intent", { statuses: ["running"] });
+        if (!running.length) continue;
+        const worked = board
+          .listNodes(run.id, "intent")
+          .map((i) => intentTimes(i).worked)
+          .filter((v): v is number => v !== null)
+          .sort((a, b) => a - b);
+        const typical = worked.length >= SLOW_MIN_SAMPLES ? worked[Math.floor(worked.length / 2)]! : null;
+        for (const intent of running) {
+          if (disposed) return;
+          if (!intent.threadId || pendingRetries.has(intent.id) || pendingResumes.has(intent.threadId) || stoppingThreads.has(intent.threadId)) continue;
+          const now = Date.now();
+          const quiet = now - (await lastActivity(intent));
+          if (disposed) return;
+          if (quiet >= limitMs) {
+            await endStalled(run.id, intent.id, quiet);
+            continue;
+          }
+          const startedAt = Number(intent.data.firstStartedAt ?? intent.data.startedAt ?? 0);
+          const ran = startedAt ? now - startedAt : 0;
+          if (typical !== null && !intent.data.slowNotifiedAt && ran >= Math.max(limitMs, SLOW_FACTOR * typical)) {
+            board.updateNode(intent.id, { data: { slowNotifiedAt: now } });
+            await notifyPlanner(
+              run,
+              `[Blackboard] Intent #${intent.id} (${oneLine(intent.summary, 120)}) has run for ${span(ran)}. The median intent of this run took ${span(typical)}. Its worker is still active, so nothing was stopped. Read its progress with blackboard_worker_output, then leave it, steer it, or stop it.`,
+            );
+          }
+        }
+      }
+    } catch (error) {
+      bb.log.warn(`stall watchdog failed: ${message(error)}`);
+    } finally {
+      watching = false;
+    }
+  }
 
   function cancelQuestionReminder(questionId: number): void {
     const timer = questionReminders.get(questionId);
@@ -2753,7 +3081,7 @@ export default async function plugin(bb: BbPluginApi) {
   async function readFailureCause(
     thread: { id: string; runtime?: { displayStatus?: string } },
     eventError: string | null | undefined,
-  ): Promise<{ cause: string; transient: boolean; network: boolean }> {
+  ): Promise<{ cause: string; transient: boolean; network: boolean; limited: boolean }> {
     const texts: string[] = [];
     const addText = (value: unknown) => {
       if (typeof value === "string" && value.trim()) texts.push(value.trim());
@@ -2766,6 +3094,7 @@ export default async function plugin(bb: BbPluginApi) {
     let genericEventCause = "";
     let structuredTransient = false;
     let structuredNetwork = false;
+    let structuredLimit = false;
     let explicitPermanent = false;
     let seenFailedTurn = false;
 
@@ -2831,7 +3160,8 @@ export default async function plugin(bb: BbPluginApi) {
           const category = typeof data.errorInfo?.category === "string" ? data.errorInfo.category : "";
           const code = typeof data.errorInfo?.httpStatusCode === "number" ? data.errorInfo.httpStatusCode : null;
           if (NETWORK_ERROR_CATEGORIES.has(category)) structuredNetwork = true;
-          if (TRANSIENT_ERROR_CATEGORIES.has(category) || (code !== null && code >= 500 && code < 600)) {
+          if (LIMIT_ERROR_CATEGORIES.has(category) || code === 429 || code === 529) structuredLimit = true;
+          if (TRANSIENT_ERROR_CATEGORIES.has(category) || LIMIT_ERROR_CATEGORIES.has(category) || (code !== null && code >= 500 && code < 600)) {
             structuredTransient = true;
           } else if (!isRetry && category && category !== "unknown") {
             explicitPermanent = true;
@@ -2888,8 +3218,10 @@ export default async function plugin(bb: BbPluginApi) {
     if (!cause) cause = "unknown error";
 
     const network = structuredNetwork || texts.some(isNetworkError);
-    const transient = structuredTransient || network || texts.some(isTransientError);
-    return { cause, transient, network };
+    // The provider is refusing work for now: a retry helps, and so does starting no new threads.
+    const limited = structuredLimit || texts.some((text) => LIMIT_ERROR_PATTERN.test(text));
+    const transient = structuredTransient || network || limited || texts.some(isTransientError);
+    return { cause, transient, network, limited };
   }
 
   async function retryFailedThread(threadId: string, cause: string, fallbackPrompt: string): Promise<boolean> {
@@ -3168,6 +3500,8 @@ export default async function plugin(bb: BbPluginApi) {
       }
       // A reload drops the merge queue and the digest timer; the board still holds what they need.
       for (const intent of board.listNodes(run.id, "intent", { statuses: ["merging"] })) scheduleGate(run.id, intent.id);
+      // A pause of dispatch is on the board; its timer is not.
+      armBackoff(run.id);
       await settleNotices(run.id);
       if (disposed) return;
       await resumeInterruptedPlanner(run.id);
@@ -3426,6 +3760,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.events.on("thread.active", async ({ thread }) => {
+    touch(thread.id);
     cancelPendingResume(thread.id);
     const intent = board.intentForThread(thread.id);
     if (intent) {
@@ -3475,6 +3810,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.events.on("thread.idle", async ({ thread, lastAssistantText }) => {
+    touch(thread.id);
     const intent = board.intentForThread(thread.id);
     if (intent) {
       await measureNode(intent, thread.id);
@@ -3500,16 +3836,17 @@ export default async function plugin(bb: BbPluginApi) {
     // A worker whose patch is in the merge queue has handed its work over; the queue decides what happens next.
     if (intent?.status === "merging") return;
     if (intent && (LIVE_INTENT as readonly string[]).includes(intent.status)) {
-      const { cause, transient, network } = await readFailureCause(thread, error);
+      const { cause, transient, network, limited } = await readFailureCause(thread, error);
       const freshIntent = board.getNode(intent.id) ?? intent;
       const run = board.requireRun(freshIntent.runId);
+      if (limited && run.status === "running") noteLimitHit(run, thread.id, cause);
       if (!(LIVE_INTENT as readonly string[]).includes(freshIntent.status)) {
         cancelPendingRetry(freshIntent.id);
         await archiveChildThread(freshIntent);
         return;
       }
       const errorRetries = Number(freshIntent.data.errorRetries ?? 0);
-      const delays = network ? NETWORK_RETRY_DELAYS_MS : TRANSIENT_RETRY_DELAYS_MS;
+      const delays = network ? NETWORK_RETRY_DELAYS_MS : limited ? LIMIT_RETRY_DELAYS_MS : TRANSIENT_RETRY_DELAYS_MS;
       if (transient && errorRetries < delays.length && run.status === "running") {
         scheduleTransientRetry({
           role: "worker",
@@ -3534,16 +3871,17 @@ export default async function plugin(bb: BbPluginApi) {
     }
     const review = board.reviewForThread(thread.id);
     if (review?.status === "running") {
-      const { cause, transient, network } = await readFailureCause(thread, error);
+      const { cause, transient, network, limited } = await readFailureCause(thread, error);
       const freshReview = board.getNode(review.id) ?? review;
       const run = board.getRun(freshReview.runId);
+      if (limited && run?.status === "running") noteLimitHit(run, thread.id, cause);
       if (freshReview.status !== "running") {
         cancelPendingRetry(freshReview.id);
         await archiveChildThread(freshReview);
         return;
       }
       const errorRetries = Number(freshReview.data.errorRetries ?? 0);
-      const delays = network ? NETWORK_RETRY_DELAYS_MS : TRANSIENT_RETRY_DELAYS_MS;
+      const delays = network ? NETWORK_RETRY_DELAYS_MS : limited ? LIMIT_RETRY_DELAYS_MS : TRANSIENT_RETRY_DELAYS_MS;
       if (transient && errorRetries < delays.length && run?.status === "running") {
         scheduleTransientRetry({
           role: "reviewer",
@@ -3704,6 +4042,62 @@ export default async function plugin(bb: BbPluginApi) {
                   return `${r.id}  [${r.status}]  ${r.title}  (cycle ${r.cycle}, goals ${met}/${goals.length} met, ${live} live intents, planner ${r.plannerThreadId ?? "none"})`;
                 })
                 .join("\n"),
+            );
+          },
+        }),
+        stats: cliCommand({
+          summary: "Compare what runs cost: one row per run",
+          options: {
+            project: { type: "string", description: "Only this project's runs" },
+            limit: { type: "string", description: "Most runs to list, newest first (default 20)" },
+            json,
+          },
+          async run(input) {
+            const limit = Math.min(200, Math.max(1, Number(input.options.limit) || 20));
+            const now = Date.now();
+            const rows = board.listRuns({ projectId: input.options.project, includeFinished: true, limit }).map((run) => {
+              const intents = board.listNodes(run.id, "intent");
+              return {
+                run: run.id,
+                status: run.status,
+                title: run.title,
+                parallel: run.settings.parallel,
+                wallMs: (run.finishedAt ?? now) - run.createdAt,
+                intents: intents.filter((i) => typeof i.data.startedAt === "number").length,
+                done: intents.filter((i) => i.status === "done").length,
+                reviews: new Set(board.listNodes(run.id, "review").map(reviewGroup)).size,
+                ...board.measure(run.id),
+              };
+            });
+            if (input.options.json) return out(JSON.stringify(rows, null, 2));
+            if (!rows.length) return out("No runs.");
+            const time = (ms: number | null) => (ms === null ? "-" : span(ms));
+            const count = (n: number | null) => (n === null ? "-" : tokenCount(n));
+            const header = ["run", "status", "par", "wall", "intents", "done", "planner turns", "tokens p/w/r", "median q/w/m", "checks", "gate fails", "bisects", "syncs", "reviews", "stalls", "pauses", "contended"];
+            return out(
+              `${table(
+                header,
+                rows.map((r) => [
+                  r.run,
+                  r.status,
+                  String(r.parallel),
+                  span(r.wallMs),
+                  String(r.intents),
+                  String(r.done),
+                  String(r.plannerTurns),
+                  `${count(r.plannerTokens)} / ${count(r.workerTokens)} / ${count(r.reviewerTokens)}`,
+                  `${time(r.medianQueued)} / ${time(r.medianWorked)} / ${time(r.medianMerge)}`,
+                  String(r.gateChecks),
+                  String(r.gateFailures),
+                  String(r.gateBisects),
+                  String(r.syncs),
+                  String(r.reviews),
+                  String(r.stalls),
+                  String(r.backoffs),
+                  String(r.contended.length),
+                ]),
+                [2, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15, 16],
+              )}\n\nTokens: planner / workers / reviewers, counted only for threads whose provider reports them. Median intent: queued / worked / merge. Checks: smoke checks the merge queue ran.`,
             );
           },
         }),
@@ -3972,6 +4366,9 @@ export default async function plugin(bb: BbPluginApi) {
     }, STARTUP_RESUME_DELAY_MS);
     startupTimer.unref?.();
   }
+
+  watchdogTimer = setInterval(() => void watchStalls(), WATCHDOG_INTERVAL_MS);
+  watchdogTimer.unref?.();
 
   bb.log.info("loaded");
 }

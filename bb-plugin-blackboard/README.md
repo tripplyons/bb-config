@@ -46,8 +46,8 @@ smoke check, the worker and reviewer models, and the baseline commit.
 the calling thread, because bb attaches tools only when a provider session
 starts.
 
-The planner records goals and constraints, then dispatches at most four intents
-per call. The plugin turns each intent into a worker thread when its
+The planner records goals and constraints, then dispatches intents: as many
+per call as the run has worker slots, and at least four. The plugin turns each intent into a worker thread when its
 dependencies are done and a slot is free. When workers finish, the plugin
 tells the planner in one message per batch. The planner can steer a running
 worker, stop it, answer its
@@ -122,8 +122,16 @@ checkout, and the reviewers from becoming the limit as that number grows.
   a patch must pass the smoke check before it lands, not after. The queue is
   on only while the checkout itself passes, which a probe checks at the first
   dispatch. A run that starts red, or turns red, falls back to checking after
-  each integration until the checkout passes again. Up to four checks run at a
-  time, each in its own worktree.
+  each integration until the checkout passes again.
+- **Batched checks.** The queue runs one smoke check at a time. Each check
+  takes every patch that waits, up to 8: the first worker's worktree is
+  brought up to the checkout, the other patches are applied on top, and the
+  command runs once. On a pass all of them land, and the checkout then holds
+  exactly what was checked, so no second check of the checkout is needed. On a
+  failure the batch is split in two and each half is checked, until the patch
+  at fault stands alone and goes back to its worker. A patch that does not
+  apply on top of the others waits for the next batch, where its worker's
+  worktree gets a three-way merge.
 - **Shared files.** Concurrent intents need disjoint `writes`, except for
   files that each lists under `shares`, such as a package manifest or an
   export list. Each worker makes a small edit there, and the sync at finish
@@ -132,13 +140,34 @@ checkout, and the reviewers from becoming the limit as that number grows.
   to its intent first: facts it was told to read, facts about the paths it
   writes, facts from intents it depends on or continues, then facts that share
   rare words with its task. `blackboard_search` uses SQLite FTS5.
+- **Contended files.** Each time a worktree is brought up to a moved checkout,
+  the board records the files that both the worker and other work changed, as
+  a clean merge or a conflict. The overview lists them for the planner, which
+  can put a file under `shares` or order the intents with `dependsOn`.
+- **Stall watchdog.** Once a minute the plugin looks at every running intent.
+  An intent whose thread shows no event, tool call, or message for 30 minutes
+  ends as blocked: its thread is stopped, its partial changes are saved, its
+  slot is freed, and the planner is told. An intent that is still active but
+  has run four times the run's median, and at least 30 minutes, is only
+  reported to the planner once, because the plugin cannot tell slow work from
+  lost work.
+- **Provider limits.** A thread that fails with an overload or rate-limit
+  error retries by itself after 1, 5, and 10 minutes. When two threads of one
+  run fail that way within a minute (three in a run of six or more workers),
+  the dispatcher starts no new worker for 2 minutes. If the limit comes back
+  within 10 minutes of a pause, the next pause is 5, then 10, then 20
+  minutes. Running workers go on, queued intents start when the pause ends,
+  and the pause survives a plugin reload.
 - **Split reviews.** Up to three reviewers share the goals of one review.
 - **Measurement.** The board records, per intent, the time queued, worked, and
   in the merge queue, and the tokens its thread used, as the provider reported
   them. It counts the planner's turns, the messages the plugin sent it, and
   its tokens. The overview, the Board tab, and `bb blackboard show` print
-  these with the medians, the smoke check failures the queue caught, and the
-  number of syncs. Costs in dollars are not recorded.
+  these with the medians, the smoke check failures the queue caught, the
+  number of syncs, the checks the queue ran and the patches they let in, the
+  stalled workers, and the pauses of dispatch. `bb blackboard stats` prints
+  one row per run, so you can compare runs with different settings. Costs in
+  dollars are not recorded.
 
 ## The Board tab
 
@@ -155,7 +184,8 @@ tab reads the run that the thread belongs to and shows:
 - reviews, one row per part, with one check per goal and the commands the
   reviewer ran
 - what the run cost so far: planner turns and messages, tokens, the median
-  time an intent spent queued, worked, and merging
+  time an intent spent queued, worked, and merging, the merge queue's checks,
+  a pause of dispatch, stalled workers, and the most contended files
 - guidance, worker messages, planner fixes, constraints, the planner's todo
   list, and the 40 newest facts
 
@@ -231,12 +261,13 @@ these message paths on top of it:
 ## Files
 
 - `board.ts`: the SQLite schema and every board rule. It has no bb imports.
-- `git.ts`: snapshot, collect, rebase, integrate, resolve, and smoke check.
+- `git.ts`: snapshot, collect, rebase, overlay, integrate, resolve, and smoke
+  check.
 - `prompts.ts`: the overview renderer and the planner, worker, and reviewer
   instructions and briefs.
 - `server.ts`: settings, role resolution, agent tools, the dispatcher, the
-  planner digests, the merge queue, thread events, the `board` RPC method, and
-  the `bb blackboard` CLI.
+  planner digests, the merge queue, the stall watchdog, the pause of dispatch,
+  thread events, the `board` RPC method, and the `bb blackboard` CLI.
 - `rpc.ts`: the RPC contract and board view types that the server and the app
   share.
 - `app.tsx`: the Board tab.

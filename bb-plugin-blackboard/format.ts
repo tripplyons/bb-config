@@ -64,3 +64,17 @@ export function costOf(intent: { createdAt: number; data: Record<string, unknown
   if (typeof total === "number" && total > 0) bits.push(`${tokenCount(total)} tokens`);
   return bits.join(", ");
 }
+
+/** Rows as text columns, each as wide as its widest cell. Columns named in `right` are right-aligned. */
+export function table(header: string[], rows: string[][], right: number[] = []): string {
+  const all = [header, ...rows];
+  const widths = header.map((_, col) => Math.max(...all.map((row) => (row[col] ?? "").length)));
+  return all
+    .map((row) =>
+      header
+        .map((_, col) => (right.includes(col) ? (row[col] ?? "").padStart(widths[col]!) : (row[col] ?? "").padEnd(widths[col]!)))
+        .join("  ")
+        .trimEnd(),
+    )
+    .join("\n");
+}

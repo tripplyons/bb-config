@@ -12,6 +12,8 @@
 // - rebase: moves a worker's own changes onto a newer snapshot inside its
 //   worktree, with a three-way merge, so a conflict goes to the worker that
 //   made the change.
+// - overlay and restore: put other intents' patches on top of one worktree
+//   for a batched smoke check, and take them off again.
 
 import { execFile } from "node:child_process";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -237,6 +239,55 @@ export async function rebase(worktree: string, root: string, oldBase: Buffer | n
     }
     throw error instanceof GitError ? error : new GitError(String(error));
   }
+}
+
+/**
+ * Applies another intent's patch on top of a worktree's working tree, whole
+ * or not at all, so the merge queue can check several patches in one run of
+ * the smoke check. False when the patch does not apply there.
+ */
+export async function overlay(worktree: string, patch: Buffer): Promise<boolean> {
+  return withPatchFile(patch, (f) => gitOk(worktree, ["apply", f]));
+}
+
+/**
+ * Puts a worktree back to its staged base with only its worker's own changes
+ * on top, after the merge queue overlaid other patches on it.
+ */
+export async function restore(worktree: string, base: Buffer | null, own: Buffer | null): Promise<void> {
+  await git(worktree, ["reset", "-q", "--hard", "HEAD"]);
+  await git(worktree, ["clean", "-qfd"]);
+  if (base) await applyBase(worktree, base);
+  if (own) await applyWorking(worktree, own);
+}
+
+/** A patch's per-file sections, keyed by the path each one changes. */
+function sections(patch: Buffer | null): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!patch) return out;
+  // latin1 keeps every byte, so binary sections compare exactly.
+  for (const part of patch.toString("latin1").split(/^(?=diff --git )/m)) {
+    const header = /^diff --git a\/.* b\/(.*)$/m.exec(part);
+    if (header) out.set(Buffer.from(header[1]!, "latin1").toString("utf8"), part);
+  }
+  return out;
+}
+
+/** The paths whose content differs between two snapshots of the checkout. */
+export function movedPaths(oldBase: Buffer | null, newBase: Buffer | null): string[] {
+  const before = sections(oldBase);
+  const after = sections(newBase);
+  return [...new Set([...before.keys(), ...after.keys()])].filter((path) => before.get(path) !== after.get(path));
+}
+
+/** The paths git names when a patch does not apply. */
+export function failedPaths(error: string): string[] {
+  const paths = new Set<string>();
+  for (const line of error.split("\n")) {
+    const match = /^error: patch failed: (.+):\d+$/.exec(line.trim()) ?? /^error: (.+): (?:patch does not apply|already exists in working directory|No such file or directory|does not exist in index)$/.exec(line.trim());
+    if (match) paths.add(match[1]!);
+  }
+  return [...paths];
 }
 
 /** Files with unresolved conflict markers among `files` in `worktree`. */

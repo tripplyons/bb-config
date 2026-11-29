@@ -70,6 +70,17 @@ const measureView = z.object({
   medianMerge: z.number().nullable(),
   gateFailures: z.number(),
   syncs: z.number(),
+  /** Smoke checks the merge queue ran, the patches they let in, and the failed batches it split. */
+  gateChecks: z.number(),
+  gateLanded: z.number(),
+  gateBisects: z.number(),
+  /** Intents the watchdog ended, and pauses of dispatch for a provider limit. */
+  stalls: z.number(),
+  backoffs: z.number(),
+  /** Files concurrent intents changed at the same time, most contended first. */
+  contended: z.array(z.object({ path: z.string(), merges: z.number(), conflicts: z.number(), intents: z.array(z.number()) })),
+  /** When the current pause of dispatch ends, or null when dispatch is open. */
+  pausedUntil: z.number().nullable(),
 });
 
 export const boardView = z.object({

@@ -608,7 +608,7 @@ describe("blackboard in a shared checkout", () => {
       await t.call("blackboard_request_review", {}, planner);
       const reviewer = "thr_4";
       t.threadEvents.set(reviewer, [
-        { type: "provider/error", data: { message: "HTTP 503 Service Unavailable", errorInfo: { category: "overloaded", httpStatusCode: 503 } } },
+        { type: "provider/error", data: { message: "HTTP 503 Service Unavailable", errorInfo: { category: "internal", httpStatusCode: 503 } } },
       ]);
       await t.fail(reviewer, undefined);
       expect(t.retries).toHaveLength(3);
@@ -1696,6 +1696,179 @@ describe("blackboard at scale", () => {
     expect(found).toMatch(/The parser keeps its token table/);
     expect(found).not.toMatch(/Unrelated finding/);
   });
+
+  it("scales the intents of one dispatch call with the worker slots", async () => {
+    const names = ["Profile the bundler", "Trim the polyfills", "Cache the type check", "Split the vendor chunk", "Inline the icons", "Drop the source maps", "Shard the tests", "Lazy load the editor"];
+    const wide = await setup();
+    const planner = await startRun(wide, { goals: ["Goal"], parallel: 8 });
+    expect((await wide.configure(planner)).instructions).toContain("at most 8 intents per call");
+    const eight = await wide.call("blackboard_dispatch", { intents: names.map((summary) => ({ summary })) }, planner);
+    expect(isError(eight), text(eight)).toBe(false);
+    expect(wide.spawns).toHaveLength(9);
+
+    // A narrow run keeps the limit of four.
+    const narrow = await setup();
+    const second = await startRun(narrow, { goals: ["Goal"], parallel: 2 });
+    expect((await narrow.configure(second)).instructions).toContain("at most 4 intents per call");
+    const five = await narrow.call("blackboard_dispatch", { intents: names.slice(0, 5).map((summary) => ({ summary })) }, second);
+    expect(isError(five)).toBe(true);
+    expect(text(five)).toMatch(/at most 4 intents per call in this run/);
+    expect(isError(await narrow.call("blackboard_dispatch", { intents: names.slice(0, 4).map((summary) => ({ summary })) }, second))).toBe(false);
+  });
+
+  it("ends an intent whose worker shows no activity, frees its slot, and tells the planner", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup({ settings: { stallMinutes: 10 } });
+      const planner = await startRun(t, { goals: ["Goal"], parallel: 2 });
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Quiet work" }, { summary: "Busy work" }, { summary: "Later work" }] }, planner);
+      expect(t.spawns).toHaveLength(3);
+      // The busy worker calls a tool every four minutes. The quiet one does nothing.
+      for (let i = 0; i < 3; i += 1) {
+        await vi.advanceTimersByTimeAsync(4 * 60_000);
+        await t.call("blackboard_record_fact", { facts: [observed(`step ${i} of the busy work was measured`)] }, "thr_3");
+      }
+      const overview = text(await t.call("blackboard_overview", {}, planner));
+      expect(overview).toMatch(/\[blocked, cycle 1\] Quiet work[^\n]*\n  error: the worker stalled: its thread showed no activity for 1\d min/);
+      expect(overview).toMatch(/\[running, cycle 1\] Busy work/);
+      expect(overview).toMatch(/Trouble: 1 stalled worker ended by the watchdog, 0 pauses of dispatch/);
+      // The stalled thread is archived and the queued intent took its slot.
+      expect(t.archived).toContain("thr_2");
+      expect(t.spawns).toHaveLength(4);
+      const told = toPlanner(t, planner);
+      expect(told).toHaveLength(1);
+      expect(told[0]).toMatch(/Worker for intent #\d+ \(Quiet work\) stalled: its thread showed no activity for 1\d min/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops a stalled worker that is still marked active, and leaves workers alone when the watchdog is off", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup({ settings: { stallMinutes: 5 } });
+      const planner = await startRun(t, { goals: ["Goal"] });
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Hung work" }] }, planner);
+      t.threadStates.set("thr_2", { status: "active" });
+      await vi.advanceTimersByTimeAsync(7 * 60_000);
+      expect(t.stops).toEqual(["thr_2"]);
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[blocked, cycle 1\] Hung work/);
+
+      const off = await setup({ settings: { stallMinutes: 0 } });
+      const second = await startRun(off, { goals: ["Goal"] });
+      await off.call("blackboard_dispatch", { intents: [{ summary: "Slow work" }] }, second);
+      await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+      expect(text(await off.call("blackboard_overview", {}, second))).toMatch(/\[running, cycle 1\] Slow work/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells the planner once of an active intent that runs far longer than the others", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup({ settings: { stallMinutes: 10, wakeWindowSeconds: 0 } });
+      const planner = await startRun(t, { goals: ["Goal"], parallel: 4 });
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Short one" }, { summary: "Short two" }, { summary: "Short three" }, { summary: "Long haul" }] }, planner);
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (const [thread, name] of [["thr_2", "one"], ["thr_3", "two"], ["thr_4", "three"]] as const) await finish(t, thread, name);
+      const before = toPlanner(t, planner).length;
+      // The long intent stays active: a tool call every three minutes.
+      for (let i = 0; i < 5; i += 1) {
+        await vi.advanceTimersByTimeAsync(3 * 60_000);
+        await t.call("blackboard_record_fact", { facts: [observed(`part ${i} of the long haul was measured`)] }, "thr_5");
+      }
+      const slow = toPlanner(t, planner).slice(before);
+      expect(slow).toHaveLength(1);
+      expect(slow[0]).toMatch(/Intent #\d+ \(Long haul\) has run for 1\d min\. The median intent of this run took 60 s\. Its worker is still active, so nothing was stopped\./);
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running, cycle 1\] Long haul/);
+      expect(t.stops).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses dispatch when several threads meet a provider limit within a minute", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t, { goals: ["Goal"], parallel: 3 });
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Parse the logs" }, { summary: "Chart the timings" }] }, planner);
+      const limit = [{ type: "provider/error", data: { message: "Overloaded", errorInfo: { category: "overloaded", httpStatusCode: 529 } } }];
+      t.threadEvents.set("thr_2", limit);
+      t.threadEvents.set("thr_3", [{ type: "provider/error", data: { message: "Rate limit reached", errorInfo: { category: "rate-limit", httpStatusCode: 429 } } }]);
+
+      // One thread alone does not pause the run.
+      await t.fail("thr_2", undefined);
+      expect(text(await t.call("blackboard_overview", {}, planner))).not.toMatch(/Dispatch is paused/);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await t.fail("thr_3", undefined);
+      const paused = text(await t.call("blackboard_overview", {}, planner));
+      expect(paused).toMatch(/Dispatch is paused for 2 min more: several threads met a provider limit within a minute \(Rate limit reached\)/);
+      // Both threads stay open and retry by themselves; the planner is not woken.
+      expect(paused).toMatch(/\[running, cycle 1\] Parse the logs/);
+      expect(paused).toMatch(/\[running, cycle 1\] Chart the timings/);
+      expect(toPlanner(t, planner)).toHaveLength(0);
+
+      // A slot is free, but a new intent waits for the pause to end.
+      const queued = text(await t.call("blackboard_dispatch", { intents: [{ summary: "Write the summary" }] }, planner));
+      expect(queued).toMatch(/queued \(waits for the pause to end, dependencies or a free slot\)/);
+      expect(queued).toMatch(/Dispatch is paused for 2 min more/);
+      expect(t.spawns).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(t.retries.map((r) => r.threadId).sort()).toEqual(["thr_2", "thr_3"]);
+      expect(t.spawns).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(t.spawns).toHaveLength(4);
+      expect(text(await t.call("blackboard_overview", {}, planner))).not.toMatch(/Dispatch is paused/);
+
+      // The limit comes back soon after: the next pause is longer.
+      await t.fail("thr_2", undefined);
+      await t.fail("thr_3", undefined);
+      const again = text(await t.call("blackboard_overview", {}, planner));
+      expect(again).toMatch(/Dispatch is paused for 5 min more/);
+      expect(again).toMatch(/Trouble: 0 stalled workers ended by the watchdog, 2 pauses of dispatch/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a pause of dispatch across a plugin reload", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t, { goals: ["Goal"], parallel: 3 });
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Parse the logs" }, { summary: "Chart the timings" }] }, planner);
+      await t.fail("thr_2", "API error: 529 overloaded");
+      await t.fail("thr_3", "429 Too Many Requests");
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Write the summary" }] }, planner);
+      expect(t.spawns).toHaveLength(3);
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Dispatch is paused/);
+      expect(t.spawns).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(t.spawns).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prints one row per run with bb blackboard stats", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["Goal"], parallel: 2 });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Parse the logs" }, { summary: "Chart the timings" }] }, planner);
+    await finish(t, "thr_2", "parsed");
+    const printed = await t.harness.behavior.runCli(["stats"], {});
+    expect(printed.exitCode).toBe(0);
+    const [header, row] = printed.stdout.split("\n");
+    expect(header).toMatch(/^run\s+status\s+par\s+wall\s+intents\s+done\s+planner turns\s+tokens p\/w\/r\s+median q\/w\/m\s+checks\s+gate fails\s+bisects\s+syncs\s+reviews\s+stalls\s+pauses\s+contended$/);
+    expect(row).toMatch(/^r1\s+running\s+2\s+\d+ s\s+2\s+1\s+\d+\s+- \/ 0 \/ 0\s+\d+ s \/ \d+ s \/ -\s+0\s+0\s+0\s+0\s+0\s+0\s+0\s+0$/);
+    const rows = JSON.parse((await t.harness.behavior.runCli(["stats", "--json"], {})).stdout) as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ run: "r1", status: "running", parallel: 2, intents: 2, done: 1, reviews: 0, stalls: 0, backoffs: 0, gateChecks: 0, contended: [] });
+    expect(typeof rows[0]!.wallMs).toBe("number");
+  });
 });
 
 describe("blackboard with worktrees", () => {
@@ -1906,6 +2079,9 @@ describe("blackboard with worktrees", () => {
     expect(readFileSync(join(t.worktree(b), "index.ts"), "utf8")).toContain("'last',");
     // Only B's own change is its work: A's files are staged as the base.
     expect(sh(t.worktree(b), "diff", "--name-only")).toBe("index.ts");
+    // The planner sees which file the two intents met on. A's own file is not one.
+    const met = text(await t.call("blackboard_overview", {}, planner));
+    expect(met).toMatch(/Contended files \(concurrent intents changed them at the same time; list a file under shares[^\n]*\n- index\.ts: 1 clean merge \(intents #\d+\)\n\n/);
     await t.call("blackboard_record_fact", { facts: [observed("the last route is listed")] }, b);
     expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "last" }, b))).toMatch(/applied to the checkout/);
     expect(readFileSync(join(repo, "index.ts"), "utf8")).toBe("export const routes = [\n  'first',\n  'home',\n  'about',\n  'contact',\n  'help',\n  'legal',\n  'last',\n];\n");
@@ -1985,13 +2161,15 @@ describe("blackboard with worktrees", () => {
     expect(text(await t.call("blackboard_record_fact", { facts: [observed("late")] }, b))).toMatch(/in the merge queue/);
     expect(text(await t.call("blackboard_request_review", {}, planner))).toMatch(/still running, waiting, or merging/);
 
-    // A lands first. B passed its check on a checkout that has since moved, and now conflicts.
-    await vi.waitFor(() => expect(t.sends.some((s) => s.threadId === b && /passed the smoke check, but other work reached the checkout/.test(s.input[0]!.text))).toBe(true), {
+    // A lands first. B's turn in the queue starts on a checkout that has since moved, and its changes conflict.
+    await vi.waitFor(() => expect(t.sends.some((s) => s.threadId === b && /Other work reached the checkout before the smoke check ran on your changes/.test(s.input[0]!.text))).toBe(true), {
       timeout: 5000,
     });
     expect(readFileSync(join(repo, "notes.txt"), "utf8")).toBe("one\nTWO\nthree\n");
     expect(readFileSync(join(t.worktree(b), "notes.txt"), "utf8")).toMatch(/<<<<<<< ours\nTWO\n[^]*=======\n2\n>>>>>>> theirs/);
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running, cycle 1\] Number line two/);
+    const reopened = text(await t.call("blackboard_overview", {}, planner));
+    expect(reopened).toMatch(/\[running, cycle 1\] Number line two/);
+    expect(reopened).toMatch(/Contended files[^\n]*\n- notes\.txt: 1 conflict \(intents #\d+\)/);
 
     write(t.worktree(b), "notes.txt", "one\nTWO (2)\nthree\n");
     expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "numbered and merged" }, b))).toMatch(/in the merge queue/);
@@ -2003,6 +2181,147 @@ describe("blackboard with worktrees", () => {
     expect(heard).toMatch(/\(Number line two\) is done/);
     expect(heard).not.toMatch(/conflict|unmerged|not in the checkout/);
   });
+
+  /** A smoke check that waits while the hold file exists, so a test decides which patches wait together. */
+  const heldCheck = () => {
+    const hold = join(realpathSync(mkdtempSync(join(tmpdir(), "bb-hold-"))), "hold");
+    return { hold, command: `while [ -e '${hold}' ]; do sleep 0.05; done; ! grep -rq BROKEN src` };
+  };
+  /** Dispatches one intent per module, then finishes the first while the check is held and the others behind it. */
+  const queueModules = async (t: T, planner: string, hold: string, modules: Array<{ name: string; body: string }>) => {
+    await t.call(
+      "blackboard_dispatch",
+      { intents: modules.map((m) => ({ summary: `Write module ${m.name}`, writes: [`src/${m.name}.ts`] })) },
+      planner,
+    );
+    await vi.waitFor(async () => expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Merge queue: on/), { timeout: 5000 });
+    writeFileSync(hold, "");
+    const threads = modules.map((_, i) => `thr_${i + 2}`);
+    for (const [i, m] of modules.entries()) {
+      await t.call("blackboard_begin", {}, threads[i]!);
+      write(t.worktree(threads[i]!), `src/${m.name}.ts`, m.body);
+      await t.call("blackboard_record_fact", { facts: [observed(`module ${m.name} exports a constant`)] }, threads[i]!);
+      expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: `${m.name} written` }, threads[i]!))).toMatch(/in the merge queue/);
+    }
+    return threads;
+  };
+
+  it("checks the patches that wait together in one run of the smoke check", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const { hold, command } = heldCheck();
+    const planner = await startRun(t, { goals: ["the modules exist"], parallel: 4, smokeCheck: command });
+    const modules = ["a", "b", "c", "d"].map((name) => ({ name, body: `export const ${name} = 1;\n` }));
+    await queueModules(t, planner, hold, modules);
+    // The check of the first patch is held, so the other three wait behind it.
+    expect(existsSync(join(repo, "src/a.ts"))).toBe(false);
+    execFileSync("rm", [hold]);
+    await vi.waitFor(
+      async () => expect(text(await t.call("blackboard_overview", {}, planner)).match(/\[done, cycle 1\] Write module/g)).toHaveLength(4),
+      { timeout: 8000 },
+    );
+    for (const m of modules) expect(readFileSync(join(repo, `src/${m.name}.ts`), "utf8")).toBe(m.body);
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    // One check for the first patch, and one for the three that waited.
+    expect(overview).toMatch(/Merge queue: 2 smoke checks let 4 patches into the checkout/);
+    expect(overview).not.toMatch(/split to find/);
+    // The borrowed worktree holds the checkout as its staged base and its worker's own change again, without c and d.
+    expect(sh(t.worktree("thr_3"), "status", "--porcelain")).toBe("A  src/a.ts\n?? src/b.ts");
+    // The batch was checked on what the checkout now holds, so no second check of the checkout ran.
+    expect((await t.harness.behavior.runCli(["stats"], {})).stdout).toMatch(/^r1\s+running\s+4\s+\S+ \S+\s+4\s+4\s/m);
+  }, 20_000);
+
+  it("splits a failed batch until the patch at fault stands alone", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const { hold, command } = heldCheck();
+    const planner = await startRun(t, { goals: ["the modules exist"], parallel: 4, smokeCheck: command });
+    const [a, b, c, d] = await queueModules(t, planner, hold, [
+      { name: "a", body: "export const a = 1;\n" },
+      { name: "b", body: "export const b = 1;\n" },
+      { name: "c", body: "export const c = BROKEN;\n" },
+      { name: "d", body: "export const d = 1;\n" },
+    ]);
+    const toWorker = (id: string) => t.sends.filter((s) => s.threadId === id).map((s) => s.input[0]!.text);
+    execFileSync("rm", [hold]);
+    await vi.waitFor(() => expect(toWorker(c!).some((m) => /The smoke check [^]* failed \(exit 1\) on your changes/.test(m))).toBe(true), { timeout: 8000 });
+    await vi.waitFor(
+      async () => expect(text(await t.call("blackboard_overview", {}, planner)).match(/\[done, cycle 1\] Write module/g)).toHaveLength(3),
+      { timeout: 8000 },
+    );
+    // Only the broken patch stayed out, and only its worker heard of the failure.
+    for (const name of ["a", "b", "d"]) expect(existsSync(join(repo, `src/${name}.ts`))).toBe(true);
+    expect(existsSync(join(repo, "src/c.ts"))).toBe(false);
+    for (const other of [a!, b!, d!]) expect(toWorker(other)).toHaveLength(0);
+    let overview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overview).toMatch(/\[running, cycle 1\] Write module c/);
+    // a alone; b, c, d together; b and c together; b alone; c alone; d alone.
+    expect(overview).toMatch(/Merge queue: 6 smoke checks let 3 patches into the checkout; 2 failed batches were split to find the patch at fault/);
+    expect(t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text).join("\n")).not.toMatch(/module c/);
+
+    write(t.worktree(c!), "src/c.ts", "export const c = 1;\n");
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "c fixed" }, c!))).toMatch(/in the merge queue/);
+    await vi.waitFor(() => expect(existsSync(join(repo, "src/c.ts"))).toBe(true), { timeout: 5000 });
+    await vi.waitFor(async () => {
+      overview = text(await t.call("blackboard_overview", {}, planner));
+      expect(overview).toMatch(/\[done, cycle 1\] Write module c/);
+    });
+    expect(overview).toMatch(/the smoke check failed on its patch 1 time before the checkout/);
+  }, 20_000);
+
+  it("checks each patch alone when the batch size is one", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo, settings: { mergeBatch: 1 } });
+    const { hold, command } = heldCheck();
+    const planner = await startRun(t, { goals: ["the modules exist"], parallel: 3, smokeCheck: command });
+    await queueModules(t, planner, hold, ["a", "b", "c"].map((name) => ({ name, body: `export const ${name} = 1;\n` })));
+    execFileSync("rm", [hold]);
+    await vi.waitFor(
+      async () => expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Merge queue: 3 smoke checks let 3 patches into the checkout/),
+      { timeout: 8000 },
+    );
+  }, 20_000);
+
+  it("moves a patch that does not fit on its batch to the next batch, where its worker merges it", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const { hold, command } = heldCheck();
+    const planner = await startRun(t, { goals: ["notes are updated"], parallel: 3, smokeCheck: command });
+    await t.call(
+      "blackboard_dispatch",
+      {
+        intents: [
+          { summary: "Write module x", writes: ["src/x.ts"] },
+          { summary: "Uppercase line two", shares: ["notes.txt"] },
+          { summary: "Number line two", shares: ["notes.txt"] },
+        ],
+      },
+      planner,
+    );
+    await vi.waitFor(async () => expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Merge queue: on/), { timeout: 5000 });
+    writeFileSync(hold, "");
+    const [x, p, q] = ["thr_2", "thr_3", "thr_4"];
+    for (const thread of [x, p, q]) await t.call("blackboard_begin", {}, thread);
+    write(t.worktree(x), "src/x.ts", "export const x = 1;\n");
+    write(t.worktree(p), "notes.txt", "one\nTWO\nthree\n");
+    write(t.worktree(q), "notes.txt", "one\n2\nthree\n");
+    for (const [thread, fact] of [[x, "module x exports a constant"], [p, "line two is uppercase"], [q, "line two is a number"]] as const) {
+      await t.call("blackboard_record_fact", { facts: [observed(fact)] }, thread);
+      expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: fact }, thread))).toMatch(/in the merge queue/);
+    }
+    execFileSync("rm", [hold]);
+    // The two note edits wait together. The second does not apply on the first, so it is checked after it.
+    await vi.waitFor(() => expect(t.sends.some((s) => s.threadId === q && /Other work reached the checkout before the smoke check ran on your changes/.test(s.input[0]!.text))).toBe(true), {
+      timeout: 8000,
+    });
+    expect(readFileSync(join(repo, "notes.txt"), "utf8")).toBe("one\nTWO\nthree\n");
+    expect(readFileSync(join(repo, "src/x.ts"), "utf8")).toBe("export const x = 1;\n");
+    expect(readFileSync(join(t.worktree(q), "notes.txt"), "utf8")).toMatch(/<<<<<<< ours\nTWO\n[^]*=======\n2\n>>>>>>> theirs/);
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overview).toMatch(/\[done, cycle 1\] Uppercase line two/);
+    expect(overview).toMatch(/\[running, cycle 1\] Number line two/);
+    expect(overview).toMatch(/- notes\.txt: 1 conflict \(intents #\d+\)/);
+  }, 20_000);
 
   it("resumes the merge queue after a plugin reload", async () => {
     const repo = makeRepo();

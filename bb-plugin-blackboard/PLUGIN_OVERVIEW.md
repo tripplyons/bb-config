@@ -6,8 +6,8 @@ reviewer passes every criterion.
 
 - A `blackboard_start` tool in every agent thread. It creates a planner thread
   for the request and leaves your thread free.
-- A planner that records goals and constraints, dispatches up to four intents
-  at a time with the paths each may write, steers or stops workers, and proves
+- A planner that records goals and constraints, dispatches a full set of
+  workers in one call with the paths each may write, steers or stops workers, and proves
   goals with facts.
 - Worker threads that each do one intent in a managed worktree, record facts
   with evidence and a confidence level, pass leads to the planner as hints, and
@@ -19,8 +19,12 @@ reviewer passes every criterion.
   ruled out, and the worker that continues the intent starts from that.
 - Automatic patches: each worker's changes are checked against its paths and
   applied to the planner's checkout. Nothing is committed.
-- A merge queue: your smoke check runs on each patch in its worker's worktree
-  before the patch reaches the checkout. A failure goes back to that worker.
+- A merge queue: your smoke check runs on finished patches before they reach
+  the checkout. Patches that wait together are checked in one run, and a
+  failed batch is split until the patch at fault goes back to its worker.
+- A watchdog that ends a worker with no activity for 30 minutes and tells the
+  planner, and a pause of dispatch when several threads meet a provider limit
+  within a minute.
 - Up to 16 workers at once. Workers that must all touch one file, such as a
   package manifest, list it as shared, and each merges the others' edits.
 - Batched results: the planner gets one message for the intents that finished
@@ -29,7 +33,8 @@ reviewer passes every criterion.
   in clean worktrees, and return one verdict per goal. Failed goals start the
   next cycle.
 - Measurement: time queued, worked, and merging per intent, tokens per thread,
-  and planner turns, in the overview and the Board tab.
+  planner turns, and the files that concurrent intents met on, in the overview
+  and the Board tab. `bb blackboard stats` compares runs, one row each.
 - Lessons from finished runs. You adopt them, and later runs in the same
   project see them.
 - A list of the skills, tools, and access that workers needed and did not have.

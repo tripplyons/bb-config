@@ -67,8 +67,7 @@ bb blackboard start "Port the CLI from yargs to commander and keep every flag" \
 ```
 
 `--parallel` takes 1 to 16. Raise it only when the work splits into pieces
-with separate files: the planner dispatches four intents per call and fills
-the other slots with more calls.
+with separate files. The planner can fill every slot in one dispatch call.
 
 The planner works in the calling thread's environment when that thread is in
 the run's project. Otherwise, for example with `--project <id>` from a terminal
@@ -98,9 +97,11 @@ fields above. `--skip-review` lets the planner complete without a reviewer.
   finishes again. A worker can ask for the same merge with `blackboard_sync`,
   to get what another intent just finished.
 - Merge queue: while the checkout passes the smoke check, each patch must pass
-  it in the worker's worktree first, and its intent shows as `merging`. A
-  failure returns the output and the intent to the worker. After two failures
-  the intent ends as `unmerged`. A run whose checkout fails the smoke check
+  it first, and its intent shows as `merging`. Patches that wait together are
+  checked in one run of the command, on top of the current checkout. A batch
+  that fails is split until the patch at fault stands alone. That failure
+  returns the output and the intent to its worker. After two failures the
+  intent ends as `unmerged`. A run whose checkout fails the smoke check
   applies patches unchecked and checks after each one, as before.
 - A patch that cannot reach the checkout leaves the intent `unmerged`. The
   planner retries with `blackboard_integrate`, dispatches a resolver with
@@ -168,7 +169,8 @@ for the user or for the planner. It is read-only.
 | Command | Output |
 | --- | --- |
 | `bb blackboard runs [--all]` | Runs with cycle, goal progress, and live intent counts. |
-| `bb blackboard show <run>` | The board as agents see it, with reviews, unmerged intents, and the measured time and tokens. |
+| `bb blackboard show <run>` | The board as agents see it, with reviews, unmerged intents, contended files, and the measured time and tokens. |
+| `bb blackboard stats [--project id] [--limit n]` | One row per run, newest first: wall time, intents, planner turns, tokens by role, median queue, work, and merge times, merge queue checks, failures, and splits, syncs, reviews, stalls, pauses, and contended files. |
 | `bb blackboard facts <run> [--query text]` | Facts, newest first. |
 | `bb blackboard node <id>` | One node with its links. |
 | `bb blackboard worktrees <run>` | Child threads and their worktree paths. |
@@ -197,6 +199,10 @@ Set these in bb's plugin settings for Blackboard:
 - Run the smoke check on each patch before it reaches the checkout (on).
 - Seconds of finished work batched into one planner message (20). 0 sends
   each result at once.
+- Most patches the merge queue checks in one run of the smoke check (8). 1
+  checks each patch alone.
+- Minutes without activity before a running intent counts as stalled (30). 0
+  turns the watchdog off. Raise it for work with long silent commands.
 - Default check intents (`once`) and whether a reviewer is required (on).
 - Worker and reviewer thread visibility.
 - Lessons shown to later runs: off, shadow (log what would be shown), adopted
@@ -223,6 +229,11 @@ Set these in bb's plugin settings for Blackboard:
 - Token counts come from each thread's provider. A provider that reports none
   leaves its threads out of the totals, and the overview says how many threads
   reported.
-- The merge queue checks each patch against the checkout as it was when the
-  worker finished. Two patches that pass alone can still fail together, so the
-  plugin checks the checkout again when another patch landed during a check.
+- The merge queue runs one smoke check at a time, so a patch waits for the
+  check before it. A change to the checkout from outside the queue, such as a
+  planner fix during a check, makes the plugin check the checkout again.
+- The watchdog cannot tell a hung worker from one that runs a silent command
+  for longer than the stall limit, or one that waits on a permission prompt.
+  It ends all three as blocked and saves their partial changes.
+- A pause of dispatch stops new workers only. It does not hold running
+  workers, reviewers, or the planner.

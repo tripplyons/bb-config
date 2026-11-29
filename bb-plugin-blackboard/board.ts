@@ -187,6 +187,38 @@ export interface RunStats {
   plannerTokens?: Usage | null;
   /** The newest smoke check result for the checkout itself. The merge queue runs only while it passed. */
   checkoutSmoke?: { status: "passed" | "failed"; at: number } | null;
+  /** Dispatch is paused until `until`, after several threads hit a provider limit close together. */
+  backoff?: Backoff | null;
+  /** Times dispatch was paused. */
+  backoffs?: number;
+  /** Intents the watchdog ended because their worker stopped moving. */
+  stalls?: number;
+  /** Smoke checks the merge queue ran, and the patches they let into the checkout. */
+  gateChecks?: number;
+  gateLanded?: number;
+  /** Batches that failed the smoke check and were split to find the patch at fault. */
+  gateBisects?: number;
+  /** Files that concurrent intents changed at the same time, by path. */
+  contended?: Record<string, Contention>;
+}
+
+/** A pause of dispatch. `level` picks the length of the next pause when the limit persists. */
+export interface Backoff {
+  until: number;
+  level: number;
+  reason: string;
+}
+
+/** How often one file was merged or left in conflict when a worktree met a moved checkout. */
+export interface Contention {
+  merges: number;
+  conflicts: number;
+  intents: number[];
+}
+
+/** Most intents one dispatch call may queue: enough to fill every worker slot, and at least four. */
+export function dispatchLimit(parallel: number): number {
+  return Math.max(4, Math.floor(parallel));
 }
 
 export interface TodoItem {
@@ -524,6 +556,15 @@ export interface RunMeasure {
   gateFailures: number;
   /** Times a worker's worktree was brought up to a checkout that had moved. */
   syncs: number;
+  /** Smoke checks the merge queue ran, the patches they let in, and the batches it had to split. */
+  gateChecks: number;
+  gateLanded: number;
+  gateBisects: number;
+  /** Intents the watchdog ended, and times dispatch was paused for a provider limit. */
+  stalls: number;
+  backoffs: number;
+  /** The files concurrent intents met on most often, most contended first. */
+  contended: Array<{ path: string } & Contention>;
 }
 
 function median(values: number[]): number | null {
@@ -1008,7 +1049,8 @@ export class Board {
   addIntents(runId: string, specs: IntentSpec[], origin: string): BoardNode[] {
     const run = this.assertReopenable(runId, origin);
     if (specs.length === 0) throw new BoardError(`give at least one intent`);
-    if (specs.length > 4) throw new BoardError(`dispatch at most 4 intents per call; keep the highest-value ones`);
+    const limit = dispatchLimit(run.settings.parallel);
+    if (specs.length > limit) throw new BoardError(`dispatch at most ${limit} intents per call in this run; keep the highest-value ones`);
     if (run.deadlineAt !== null && this.now() > run.deadlineAt) {
       throw new BoardError(`the run's deadline has passed. Verify what exists and finish the run.`);
     }
@@ -1304,13 +1346,57 @@ export class Board {
       medianMerge: pick("merge"),
       gateFailures: intents.reduce((sum, i) => sum + Number(i.data.gateFailures ?? 0), 0),
       syncs: intents.reduce((sum, i) => sum + Number(i.data.syncs ?? 0), 0),
+      gateChecks: run.stats.gateChecks ?? 0,
+      gateLanded: run.stats.gateLanded ?? 0,
+      gateBisects: run.stats.gateBisects ?? 0,
+      stalls: run.stats.stalls ?? 0,
+      backoffs: run.stats.backoffs ?? 0,
+      contended: Object.entries(run.stats.contended ?? {})
+        .map(([path, c]) => ({ path, ...c }))
+        .sort((a, b) => b.conflicts - a.conflicts || b.merges - a.merges || a.path.localeCompare(b.path)),
     };
+  }
+
+  /**
+   * Records that an intent's changes met other work in these files when its
+   * worktree was brought up to the checkout: merged without help, or left in
+   * conflict for the worker.
+   */
+  noteContention(runId: string, intentId: number, files: readonly string[], kind: "merges" | "conflicts"): void {
+    if (!files.length) return;
+    const stats = this.requireRun(runId).stats;
+    const contended = { ...(stats.contended ?? {}) };
+    for (const path of files) {
+      const entry = contended[path] ?? { merges: 0, conflicts: 0, intents: [] };
+      contended[path] = {
+        ...entry,
+        [kind]: entry[kind] + 1,
+        intents: entry.intents.includes(intentId) ? entry.intents : [...entry.intents, intentId].slice(-12),
+      };
+    }
+    // The ledger keeps the most contended paths, so one wide refactor cannot grow it without limit.
+    const kept = Object.entries(contended)
+      .sort(([, a], [, b]) => b.conflicts + b.merges - (a.conflicts + a.merges))
+      .slice(0, 60);
+    this.updateRun(runId, { stats: { ...stats, contended: Object.fromEntries(kept) } });
   }
 
   /** Adds to a run's counters, or replaces its recorded planner usage. */
   bumpStats(
     runId: string,
-    patch: { plannerTurns?: number; plannerNotices?: number; plannerTokens?: Usage | null; checkoutSmoke?: RunStats["checkoutSmoke"] },
+    patch: {
+      plannerTurns?: number;
+      plannerNotices?: number;
+      plannerTokens?: Usage | null;
+      checkoutSmoke?: RunStats["checkoutSmoke"];
+      /** A pause to record, or null to end the current one. */
+      backoff?: Backoff | null;
+      backoffs?: number;
+      stalls?: number;
+      gateChecks?: number;
+      gateLanded?: number;
+      gateBisects?: number;
+    },
   ): Run {
     const stats = this.requireRun(runId).stats;
     return this.updateRun(runId, {
@@ -1320,6 +1406,12 @@ export class Board {
         ...(patch.plannerNotices ? { plannerNotices: (stats.plannerNotices ?? 0) + patch.plannerNotices } : {}),
         ...(patch.plannerTokens ? { plannerTokens: patch.plannerTokens } : {}),
         ...(patch.checkoutSmoke ? { checkoutSmoke: patch.checkoutSmoke } : {}),
+        ...(patch.backoff !== undefined ? { backoff: patch.backoff } : {}),
+        ...(patch.backoffs ? { backoffs: (stats.backoffs ?? 0) + patch.backoffs } : {}),
+        ...(patch.stalls ? { stalls: (stats.stalls ?? 0) + patch.stalls } : {}),
+        ...(patch.gateChecks ? { gateChecks: (stats.gateChecks ?? 0) + patch.gateChecks } : {}),
+        ...(patch.gateLanded ? { gateLanded: (stats.gateLanded ?? 0) + patch.gateLanded } : {}),
+        ...(patch.gateBisects ? { gateBisects: (stats.gateBisects ?? 0) + patch.gateBisects } : {}),
       },
     });
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ago, cap, costOf, intentTimes, minutes, source, span, tokenCount } from "./format.js";
+import { ago, cap, costOf, intentTimes, minutes, source, span, table, tokenCount } from "./format.js";
 import type { NodeView } from "./rpc.js";
 
 /** A minimal node standing in for a board fact. */
@@ -123,5 +123,13 @@ describe("intentTimes", () => {
 
   it("measures an intent that ended without a patch in the checkout", () => {
     expect(intentTimes({ createdAt: 0, data: { startedAt: 2000, finishedAt: 9000 } })).toEqual({ queued: 2000, worked: 7000, merge: null });
+  });
+});
+
+describe("table", () => {
+  it("pads each column to its widest cell and right-aligns the columns named", () => {
+    expect(table(["run", "wall", "intents"], [["r1", "5 min", "12"], ["r12", "2 h 4 min", "3"]], [2])).toBe(
+      ["run  wall       intents", "r1   5 min           12", "r12  2 h 4 min        3"].join("\n"),
+    );
   });
 });

@@ -109,6 +109,13 @@ function view(): BoardView {
       medianMerge: 21_000,
       gateFailures: 1,
       syncs: 2,
+      gateChecks: 3,
+      gateLanded: 5,
+      gateBisects: 1,
+      stalls: 1,
+      backoffs: 2,
+      contended: [{ path: "src/index.ts", merges: 2, conflicts: 1, intents: [4, 5] }],
+      pausedUntil: null,
     },
     nodes: [goal, open, running, unmerged, done, question, forPlanner, exhausted, continuing, urgent, message, review, merging, partOne, partTwo],
     facts: [fact],
@@ -146,7 +153,9 @@ describe("Board tab", () => {
     expect(slot.getByText("4 turns, 2 messages from the plugin, 120k tokens")).toBeTruthy();
     expect(slot.getByText("49k workers, 9.0k reviewers (3 of 4 threads reported)")).toBeTruthy();
     expect(slot.getByText("Queued 4 s, worked 5 min, merge 21 s")).toBeTruthy();
-    expect(slot.getByText("1 failure caught, 2 syncs")).toBeTruthy();
+    expect(slot.getByText("3 checks for 5 patches, 1 failure caught, 2 syncs, 1 batch split")).toBeTruthy();
+    expect(slot.getByText("1 stalled worker, 2 pauses of dispatch")).toBeTruthy();
+    expect(slot.getByText(/1 conflict, 2 merges/)).toBeTruthy();
     expect(slot.getByText(/Required, one check intent per cycle, up to 3 reviewers/)).toBeTruthy();
     // A split review shows each part with the goals it judges.
     expect(slot.getByText("Cycle 2, part 1 of 2")).toBeTruthy();

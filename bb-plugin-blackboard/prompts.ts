@@ -17,6 +17,7 @@ import {
   URGENT_HINT_LIMIT,
   clip,
   describeTarget,
+  dispatchLimit,
   oneLine,
 } from "./board.js";
 import { costOf, span, tokenCount } from "./format.js";
@@ -52,7 +53,7 @@ export function measureLines(board: Board, run: Run): string[] {
     const checkout = run.stats.checkoutSmoke?.status;
     lines.push(
       checkout === "passed"
-        ? "- Merge queue: on. The checkout passes the smoke check, so each patch must pass it before it lands."
+        ? "- Merge queue: on. The checkout passes the smoke check, so each patch must pass it, alone or in a batch, before it lands."
         : checkout === "failed"
           ? "- Merge queue: off while the checkout fails the smoke check. Patches land unchecked until it passes again."
           : "- Merge queue: waiting for the first smoke check of the checkout.",
@@ -61,7 +62,38 @@ export function measureLines(board: Board, run: Run): string[] {
   if (m.gateFailures || m.syncs) {
     lines.push(`- Merge queue: ${m.gateFailures} smoke check failure${m.gateFailures === 1 ? "" : "s"} before the checkout, ${m.syncs} sync${m.syncs === 1 ? "" : "s"} with a moved checkout`);
   }
+  if (m.gateChecks) {
+    lines.push(
+      `- Merge queue: ${m.gateChecks} smoke check${m.gateChecks === 1 ? "" : "s"} let ${m.gateLanded} patch${m.gateLanded === 1 ? "" : "es"} into the checkout${m.gateBisects ? `; ${m.gateBisects} failed batch${m.gateBisects === 1 ? " was" : "es were"} split to find the patch at fault` : ""}`,
+    );
+  }
+  if (m.stalls || m.backoffs) {
+    lines.push(
+      `- Trouble: ${m.stalls} stalled worker${m.stalls === 1 ? "" : "s"} ended by the watchdog, ${m.backoffs} pause${m.backoffs === 1 ? "" : "s"} of dispatch for a provider limit`,
+    );
+  }
   return lines;
+}
+
+/** The files concurrent intents met on, for the planner to share or to put in sequence. */
+export function contendedLines(board: Board, run: Run, limit = 8): string[] {
+  const contended = board.measure(run.id).contended;
+  const lines = contended.slice(0, limit).map((c) => {
+    const bits = [
+      c.conflicts ? `${c.conflicts} conflict${c.conflicts === 1 ? "" : "s"}` : "",
+      c.merges ? `${c.merges} clean merge${c.merges === 1 ? "" : "s"}` : "",
+    ].filter(Boolean);
+    return `- ${c.path}: ${bits.join(", ")} (intents ${c.intents.map((id) => `#${id}`).join(", ")})`;
+  });
+  if (contended.length > limit) lines.push(`- ${contended.length - limit} more files with fewer meetings`);
+  return lines;
+}
+
+/** Why queued intents do not start, when the run paused dispatch for a provider limit. */
+export function pauseLine(run: Run, now: number): string | null {
+  const backoff = run.stats.backoff;
+  if (!backoff || backoff.until <= now) return null;
+  return `Dispatch is paused for ${span(backoff.until - now)} more: several threads met a provider limit within a minute (${oneLine(backoff.reason, 160)}). Running workers go on, and queued intents start by themselves when the pause ends.`;
 }
 
 function factTag(fact: BoardNode): string {
@@ -237,6 +269,8 @@ export function renderOverview(
 
   const live = board.listNodes(run.id, "intent", { statuses: LIVE_INTENT });
   out.push("", "Live intents:", list(live.map((i) => intentLine(board, i, now, false)), "- none"));
+  const pause = run.status === "running" ? pauseLine(run, now) : null;
+  if (pause) out.push(pause);
 
   const unmerged = board.listNodes(run.id, "intent", { statuses: ["unmerged"] });
   if (unmerged.length) {
@@ -299,7 +333,19 @@ export function renderOverview(
     }
   }
 
-  if (opts.role === "planner" || opts.role === "user") out.push("", "Measured so far:", ...measureLines(board, run));
+  if (opts.role === "planner" || opts.role === "user") {
+    out.push("", "Measured so far:", ...measureLines(board, run));
+    const contended = contendedLines(board, run);
+    if (contended.length) {
+      out.push(
+        "",
+        opts.role === "planner"
+          ? "Contended files (concurrent intents changed them at the same time; list a file under shares for small additive edits, or use dependsOn so the intents run in turn):"
+          : "Contended files (concurrent intents changed them at the same time):",
+        ...contended,
+      );
+    }
+  }
 
   const factTotal = board.countNodes(run.id, "fact", ["active"]);
   // A worker sees the facts that bear on its own intent first.
@@ -362,7 +408,7 @@ export function plannerInstructions(board: Board, run: Run, lessonBlock: string,
       : `- Each worker runs in its own worktree at the baseline commit. The plugin gives it the checkout's current state as a patch, and when it finishes, the plugin collects its changes, checks them against its writes, and applies them to your checkout. No one commits.
 - When the checkout changed under a worker and its changes no longer apply, the plugin merges the checkout into that worker's worktree and the worker resolves the conflicts before it finishes. You hear of it only if that fails.${
           run.settings.mergeGate && run.settings.smokeCheck
-            ? `\n- Merge queue: while the checkout passes the smoke check, each finished patch is checked in its worker's worktree first, and the intent shows as merging. A patch that fails goes back to its worker with the output. After two failures the intent ends as unmerged, and you decide.`
+            ? `\n- Merge queue: while the checkout passes the smoke check, each finished patch is checked in a worker's worktree first, and the intent shows as merging. Patches that finish close together are checked in one batch, and a batch that fails is split until the patch at fault stands alone. That patch goes back to its worker with the output. After two failures the intent ends as unmerged, and you decide.`
             : ""
         }
 - When a patch cannot reach the checkout, the intent ends as unmerged and its dependents wait. Retry with blackboard_integrate after the cause is gone, dispatch an intent with resolves: [<id>] whose worker merges it by hand, or stop the intent.
@@ -398,7 +444,7 @@ You wake when the plugin sends you results, when a worker asks a question, sends
    - A done intent covers it: do not repeat it unless something material changed. Say what changed.
    - An exhausted or blocked intent covers it: read its report and handover to see how far it got. Continue it with a new intent that names it in continues, retry it if an outside failure stopped it, or change the approach if it stuck at the same point twice.
    - Nothing covers it: add it.
-6. Dispatch with blackboard_dispatch, at most 4 intents per call. Call it again to fill more free worker slots.
+6. Dispatch with blackboard_dispatch, at most ${dispatchLimit(run.settings.parallel)} intents per call. Call it again to fill more free worker slots.
 
 ## Writing intents
 - An intent is a concrete piece of the deliverable, or a check of it, that one worker can finish and test end to end. Do not dispatch intents that only write plans or notes for other workers. A small deliverable can be one intent.
@@ -455,7 +501,7 @@ export function workerInstructions(board: Board, run: Run, intent: BoardNode, le
 - Other workers finish while you work, so the checkout moves ahead of your worktree. Call blackboard_sync when you need what another intent just finished, or before you finish if you changed a shared file. It stages the checkout's current state and keeps your changes on top.
 - When you finish, the plugin does the same sync if your changes no longer apply to the checkout. If it reports conflicts, resolve them in your worktree, run your checks again, and finish again. In a conflict block, \`ours\` is the checkout and \`theirs\` is your change.${
           run.settings.mergeGate && run.settings.smokeCheck
-            ? `\n- Merge queue: after you finish, the smoke check \`${run.settings.smokeCheck}\` may run on your changes in your worktree before they reach the checkout. Run it yourself before you finish. If it fails in the queue, you get the output as a new message and your intent opens again.`
+            ? `\n- Merge queue: after you finish, the smoke check \`${run.settings.smokeCheck}\` may run on your changes, alone or together with other finished patches, before they reach the checkout. Run it yourself before you finish. If it fails in the queue, you get the output as a new message and your intent opens again.`
             : ""
         }`;
   return `# Blackboard worker for intent #${intent.id} in run ${run.id}

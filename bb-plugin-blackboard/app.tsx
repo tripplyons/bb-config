@@ -245,9 +245,34 @@ function Measured({ view }: { view: BoardView }) {
           </DetailRow>
         )}
         {medians.length > 0 && <DetailRow label="Median intent">{cap(medians.join(", "))}</DetailRow>}
-        {(m.gateFailures > 0 || m.syncs > 0) && (
-          <DetailRow label="Merge queue">
+        {(m.gateFailures > 0 || m.syncs > 0 || m.gateChecks > 0) && (
+          <DetailRow label="Merge queue" align="start">
+            {m.gateChecks > 0
+              ? `${m.gateChecks} ${m.gateChecks === 1 ? "check" : "checks"} for ${m.gateLanded} ${m.gateLanded === 1 ? "patch" : "patches"}, `
+              : ""}
             {m.gateFailures} {m.gateFailures === 1 ? "failure" : "failures"} caught, {m.syncs} {m.syncs === 1 ? "sync" : "syncs"}
+            {m.gateBisects > 0 ? `, ${m.gateBisects} ${m.gateBisects === 1 ? "batch" : "batches"} split` : ""}
+          </DetailRow>
+        )}
+        {m.pausedUntil !== null && m.pausedUntil > Date.now() && (
+          <DetailRow label="Dispatch">Paused for {span(m.pausedUntil - Date.now())} more, after a provider limit</DetailRow>
+        )}
+        {(m.stalls > 0 || m.backoffs > 0) && (
+          <DetailRow label="Trouble">
+            {m.stalls} stalled {m.stalls === 1 ? "worker" : "workers"}, {m.backoffs} {m.backoffs === 1 ? "pause" : "pauses"} of dispatch
+          </DetailRow>
+        )}
+        {m.contended.length > 0 && (
+          <DetailRow label="Contended" align="start">
+            <ul className="space-y-0.5">
+              {m.contended.slice(0, 5).map((c) => (
+                <li key={c.path}>
+                  <code className="font-mono text-[11px]">{c.path}</code>: {c.conflicts} {c.conflicts === 1 ? "conflict" : "conflicts"}, {c.merges}{" "}
+                  {c.merges === 1 ? "merge" : "merges"}
+                </li>
+              ))}
+              {m.contended.length > 5 && <li>{m.contended.length - 5} more</li>}
+            </ul>
           </DetailRow>
         )}
       </dl>
