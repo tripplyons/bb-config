@@ -48,9 +48,29 @@ const runView = z.object({
     smokeCheck: z.string().nullable(),
     workers: z.array(targetView),
     reviewer: targetView,
+    /** The most reviewers one review splits the goals among. */
+    reviewParts: z.number(),
+    /** True when a patch must pass the smoke check in its worktree before it reaches the checkout. */
+    mergeGate: z.boolean(),
   }),
 });
 export type RunView = z.infer<typeof runView>;
+
+/** What a run cost and where its time went. Times are in milliseconds. */
+const measureView = z.object({
+  plannerTurns: z.number(),
+  plannerNotices: z.number(),
+  plannerTokens: z.number().nullable(),
+  workerTokens: z.number(),
+  reviewerTokens: z.number(),
+  measured: z.number(),
+  started: z.number(),
+  medianQueued: z.number().nullable(),
+  medianWorked: z.number().nullable(),
+  medianMerge: z.number().nullable(),
+  gateFailures: z.number(),
+  syncs: z.number(),
+});
 
 export const boardView = z.object({
   /** The viewing thread's role in the run. */
@@ -58,6 +78,7 @@ export const boardView = z.object({
   /** The viewing thread's intent or review node, if it has one. */
   nodeId: z.number().nullable(),
   run: runView,
+  measure: measureView,
   /** Every node except facts, oldest first. */
   nodes: z.array(nodeView),
   /** The newest facts, newest first. */

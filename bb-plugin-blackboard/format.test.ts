@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ago, cap, minutes, source } from "./format.js";
+import { ago, cap, costOf, intentTimes, minutes, source, span, tokenCount } from "./format.js";
 import type { NodeView } from "./rpc.js";
 
 /** A minimal node standing in for a board fact. */
@@ -82,5 +82,46 @@ describe("source", () => {
 
   it("handles a single-word source", () => {
     expect(source(node({ source: "message" }))).toBe("Message");
+  });
+});
+
+describe("span", () => {
+  it("uses seconds below two minutes, then minutes, then hours", () => {
+    expect(span(0)).toBe("0 s");
+    expect(span(119_400)).toBe("119 s");
+    expect(span(120_000)).toBe("2 min");
+    expect(span(119 * 60_000)).toBe("119 min");
+    expect(span(125 * 60_000)).toBe("2 h 5 min");
+  });
+});
+
+describe("tokenCount", () => {
+  it("shortens thousands and millions", () => {
+    expect(tokenCount(950)).toBe("950");
+    expect(tokenCount(9_040)).toBe("9.0k");
+    expect(tokenCount(48_500)).toBe("49k");
+    expect(tokenCount(1_250_000)).toBe("1.25M");
+    expect(tokenCount(12_340_000)).toBe("12.3M");
+  });
+});
+
+describe("intentTimes", () => {
+  it("gives no times before the intent starts", () => {
+    expect(intentTimes({ createdAt: 1000, data: {} })).toEqual({ queued: null, worked: null, merge: null });
+    expect(costOf({ createdAt: 1000, data: {} })).toBe("");
+  });
+
+  it("counts queue time from the first start, and work up to the merge queue", () => {
+    const intent = {
+      createdAt: 1000,
+      // A retry overwrote startedAt; the merge queue took the patch at 61 s and it landed at 81 s.
+      data: { firstStartedAt: 5000, startedAt: 30_000, mergingAt: 65_000, finishedAt: 85_000, integratedAt: 85_000, usage: { total: 12_000 } },
+    };
+    expect(intentTimes(intent)).toEqual({ queued: 4000, worked: 60_000, merge: 20_000 });
+    expect(costOf(intent)).toBe("queued 4 s, worked 60 s, merge 20 s, 12k tokens");
+  });
+
+  it("measures an intent that ended without a patch in the checkout", () => {
+    expect(intentTimes({ createdAt: 0, data: { startedAt: 2000, finishedAt: 9000 } })).toEqual({ queued: 2000, worked: 7000, merge: null });
   });
 });

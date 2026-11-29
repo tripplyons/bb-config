@@ -5,15 +5,15 @@ description: Starts and steers Blackboard runs, where a planner thread turns a r
 
 # Blackboard runs
 
-A run has one planner thread, many worker threads, and one reviewer thread per
-cycle. The planner records goals (acceptance criteria) and constraints,
+A run has one planner thread, up to 16 worker threads at once, and up to three
+reviewer threads per cycle. The planner records goals (acceptance criteria) and constraints,
 dispatches intents, and proves goals with evidence. Each intent becomes one
 worker thread in its own worktree. Workers record facts and hints on the shared
 board, ask the planner or the user questions, send each other short messages,
 and report the capabilities they lacked. The
-plugin moves each worker's changes into the planner's checkout as a patch. A
-fresh reviewer then judges the whole result against each goal. A revise verdict
-starts the next cycle. Lessons from finished runs reach later runs in the same
+plugin moves each worker's changes into the planner's checkout as a patch,
+after the smoke check passes on it. Fresh reviewers then judge the whole result
+against each goal. A revise verdict starts the next cycle. Lessons from finished runs reach later runs in the same
 project after the user adopts them.
 
 ## Prepare a run
@@ -30,7 +30,9 @@ a few tool calls on the repository, then fill in what the user left out:
   when it is not at the root. Leave it out when a tracked `.bb-env-setup.sh`
   covers it or nothing needs installing.
 - **Smoke check.** One fast command, such as a typecheck or the package's
-  tests. It runs in the checkout after each integration.
+  tests. It runs on each patch in its worker's worktree before the patch
+  reaches the checkout, so it must pass on the checkout as it is now and take
+  seconds, not minutes. A slow check holds every patch for its run time.
 - **Constraints, shared context, sources, and ignored inputs.** Only what the
   user stated, plus run commands you found. Worktrees lack git-ignored files
   unless a tracked `.worktreeinclude` copies them, so pass their absolute paths
@@ -61,8 +63,12 @@ bb blackboard start "Port the CLI from yargs to commander and keep every flag" \
   --setup "pnpm install" --smoke "pnpm typecheck" \
   --worker-provider codex --worker-model gpt-5.5 \
   --reviewer-provider claude-code --reviewer-model claude-opus-5-5 \
-  --parallel 3 --max-intents 20 --deadline 2h
+  --parallel 6 --max-intents 20 --deadline 2h
 ```
+
+`--parallel` takes 1 to 16. Raise it only when the work splits into pieces
+with separate files: the planner dispatches four intents per call and fills
+the other slots with more calls.
 
 The planner works in the calling thread's environment when that thread is in
 the run's project. Otherwise, for example with `--project <id>` from a terminal
@@ -70,6 +76,8 @@ or from another project's thread, it works in the project's own checkout. It
 never gets a fresh worktree, because archiving the planner would then delete
 the run's result. `--context`, `--source`, `--input`, and `--checks` match the
 fields above. `--skip-review` lets the planner complete without a reviewer.
+`--reviewers <n>` sets the most reviewers that share one review's goals, and
+`--no-merge-gate` applies patches without the smoke check first.
 
 ## How work moves
 
@@ -82,8 +90,20 @@ fields above. `--skip-review` lets the planner complete without a reviewer.
   leftovers, conflict markers, and paths outside the intent's `writes`, and
   the worker fixes what it names. The plugin then applies the patch to the
   checkout, whole or not at all.
-- A patch that does not apply leaves the intent `unmerged`. The planner
-  retries with `blackboard_integrate`, dispatches a resolver with
+- Concurrent intents need disjoint `writes`. A file that several must each
+  change a little, such as a package manifest or a route index, goes under
+  `shares` in every intent that touches it.
+- When the checkout moved and a patch no longer applies, the plugin merges the
+  checkout into the worker's worktree. The worker resolves any conflict and
+  finishes again. A worker can ask for the same merge with `blackboard_sync`,
+  to get what another intent just finished.
+- Merge queue: while the checkout passes the smoke check, each patch must pass
+  it in the worker's worktree first, and its intent shows as `merging`. A
+  failure returns the output and the intent to the worker. After two failures
+  the intent ends as `unmerged`. A run whose checkout fails the smoke check
+  applies patches unchecked and checks after each one, as before.
+- A patch that cannot reach the checkout leaves the intent `unmerged`. The
+  planner retries with `blackboard_integrate`, dispatches a resolver with
   `resolves: [<id>]`, or stops it.
 - A worker that finishes blocked or exhausted must record a handover: the next
   task, the state of the work, its decisions, the approaches it ruled out, and
@@ -97,8 +117,10 @@ fields above. `--skip-review` lets the planner complete without a reviewer.
 
 ## How agents talk
 
-The board is the shared record. These paths carry what cannot wait for the
-planner's next wake:
+The board is the shared record. The plugin tells the planner of finished
+intents in one message per batch window, at once when no worker is running. A
+failure, a blocked or unmerged intent, and a review result do not wait. These
+paths carry what else cannot wait for the planner's next wake:
 
 - `blackboard_ask_planner` asks the planner a question it can decide from the
   plan and the board. `blackboard_ask_user` asks what only the user can decide
@@ -140,14 +162,14 @@ user whether to continue, change the goal, or stop.
 
 Each planner, worker, and reviewer thread has a Board tab in its side panel. It
 shows the run's goals, intents, reviews, questions, guidance, worker messages,
-and newest facts, and updates as the board changes. It marks each question as
+newest facts, and measured cost, and updates as the board changes. It marks each question as
 for the user or for the planner. It is read-only.
 
 | Command | Output |
 | --- | --- |
 | `bb blackboard runs [--all]` | Runs with cycle, goal progress, and live intent counts. |
-| `bb blackboard show <run>` | The board as agents see it, with reviews and unmerged intents. |
-| `bb blackboard facts <run> [-q text]` | Facts, newest first. |
+| `bb blackboard show <run>` | The board as agents see it, with reviews, unmerged intents, and the measured time and tokens. |
+| `bb blackboard facts <run> [--query text]` | Facts, newest first. |
 | `bb blackboard node <id>` | One node with its links. |
 | `bb blackboard worktrees <run>` | Child threads and their worktree paths. |
 
@@ -170,7 +192,11 @@ By default later runs see only adopted lessons.
 
 Set these in bb's plugin settings for Blackboard:
 
-- Default workers at once (3) and default intent budget per run (30).
+- Default workers at once (3, up to 16) and default intent budget per run (30).
+- Most reviewers per review (3). The goals are split evenly among them.
+- Run the smoke check on each patch before it reaches the checkout (on).
+- Seconds of finished work batched into one planner message (20). 0 sends
+  each result at once.
 - Default check intents (`once`) and whether a reviewer is required (on).
 - Worker and reviewer thread visibility.
 - Lessons shown to later runs: off, shadow (log what would be shown), adopted
@@ -194,3 +220,9 @@ Set these in bb's plugin settings for Blackboard:
   continues it gets its report instead.
 - Workers cannot ask each other blocking questions. A worker that needs a
   decision asks the planner.
+- Token counts come from each thread's provider. A provider that reports none
+  leaves its threads out of the totals, and the overview says how many threads
+  reported.
+- The merge queue checks each patch against the checkout as it was when the
+  worker finished. Two patches that pass alone can still fail together, so the
+  plugin checks the checkout again when another patch landed during a check.

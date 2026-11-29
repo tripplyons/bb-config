@@ -9,6 +9,9 @@
 // - collect: a worker's own changes, which are what it left unstaged or
 //   untracked on top of the staged base.
 // - integrate: applies a collected patch to the checkout, whole or not at all.
+// - rebase: moves a worker's own changes onto a newer snapshot inside its
+//   worktree, with a three-way merge, so a conflict goes to the worker that
+//   made the change.
 
 import { execFile } from "node:child_process";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -196,11 +199,56 @@ export async function collect(worktree: string, root: string, basePatch: Buffer 
   return { patch, files: await patchPaths(root, patch), stagedOutsideBase, rejects };
 }
 
+export type RebaseResult =
+  | { status: "clean" | "conflicts" | "rejects"; files: string[] }
+  | { status: "refused"; stagedOutsideBase: string[]; rejects: string[] };
+
+/**
+ * Moves a worker's own changes from `oldBase` onto `newBase`, the checkout's
+ * current snapshot. The worktree ends with `newBase` staged and the worker's
+ * changes unstaged on top, the same shape `blackboard_begin` leaves. Where
+ * both changed the same lines, the file gets conflict markers: `ours` is the
+ * checkout and `theirs` is the worker. Ignored files stay as they are. When
+ * a step fails, the worktree goes back to how it was.
+ */
+export async function rebase(worktree: string, root: string, oldBase: Buffer | null, newBase: Buffer | null): Promise<RebaseResult> {
+  const own = await collect(worktree, root, oldBase);
+  if (own.stagedOutsideBase.length || own.rejects.length) {
+    return { status: "refused", stagedOutsideBase: own.stagedOutsideBase, rejects: own.rejects };
+  }
+  const clear = async () => {
+    await git(worktree, ["reset", "-q", "--hard", "HEAD"]);
+    await git(worktree, ["clean", "-qfd"]);
+  };
+  try {
+    await clear();
+    if (newBase) await applyBase(worktree, newBase);
+    const outcome = own.patch ? await applyForResolve(worktree, own.patch, newBase) : "clean";
+    return { status: outcome, files: own.files };
+  } catch (error) {
+    try {
+      await clear();
+      if (oldBase) await applyBase(worktree, oldBase);
+      if (own.patch) await applyWorking(worktree, own.patch);
+    } catch (restoreError) {
+      throw new GitError(
+        `the sync failed (${error instanceof Error ? error.message : String(error)}) and the worktree could not be restored (${restoreError instanceof Error ? restoreError.message : String(restoreError)})`,
+      );
+    }
+    throw error instanceof GitError ? error : new GitError(String(error));
+  }
+}
+
 /** Files with unresolved conflict markers among `files` in `worktree`. */
 export async function conflictMarkers(worktree: string, files: readonly string[]): Promise<string[]> {
   if (!files.length) return [];
   const result = await run("git", ["grep", "-l", "--untracked", "-e", "^<<<<<<< ", "-e", "^>>>>>>> ", "--", ...files], { cwd: worktree });
   return result.code === 0 ? result.stdout.toString().split("\n").filter(Boolean) : [];
+}
+
+/** True when a patch would apply to the checkout as it is now, or is already in it. */
+export async function applies(root: string, patch: Buffer): Promise<boolean> {
+  return withPatchFile(patch, async (f) => (await gitOk(root, ["apply", "--check", f])) || (await gitOk(root, ["apply", "--check", "--reverse", f])));
 }
 
 export type IntegrateResult = { status: "applied" } | { status: "already-held" } | { status: "conflict"; error: string };
@@ -222,7 +270,7 @@ export interface SmokeResult {
   at: number;
 }
 
-/** Runs the smoke check in the checkout, with a ten-minute limit. */
+/** Runs the smoke check in the checkout or a worktree, with a ten-minute limit. */
 export async function smoke(root: string, command: string, timeoutMs = 600_000): Promise<SmokeResult> {
   const result = await run("sh", ["-c", command], { cwd: root, timeoutMs, userCommand: true });
   const output = `${result.stdout.toString()}${result.stderr}`;

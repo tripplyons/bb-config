@@ -16,6 +16,7 @@ type Spawn = {
   prompt: string;
   title: string;
   parentThreadId?: string;
+  parentNotifications?: string;
   pluginMetadata: Record<string, unknown>;
   environment: { type: string; workspace?: { type?: string; baseBranch?: { name?: string } } };
   model?: string;
@@ -461,7 +462,7 @@ describe("blackboard in a shared checkout", () => {
 
   it("reopens failed goals on revise and flags goals that fail twice", async () => {
     const t = await setup();
-    const planner = await startRun(t, { goals: ["A works", "B works"], checks: "review" });
+    const planner = await startRun(t, { goals: ["A works", "B works"], checks: "review", reviewers: 1 });
     await t.call("blackboard_dispatch", { intents: [{ summary: "Build A and B" }] }, planner);
     await t.call("blackboard_record_fact", { facts: [observed("A and B built")] }, "thr_2");
     await t.call("blackboard_finish_intent", { status: "done", summary: "built" }, "thr_2");
@@ -1434,11 +1435,13 @@ describe("blackboard in a shared checkout", () => {
     const ok = await t.harness.behavior.runCli(
       [
         "start", "do", "it", "--project", "proj_1", "--goal", "A", "--deny", "No B", "--deadline", "2h",
-        "--worker-provider", "codex", "--worker-model", "gpt-x", "--skip-review", "--json",
+        "--worker-provider", "codex", "--worker-model", "gpt-x", "--skip-review", "--reviewers", "2", "--no-merge-gate", "--json",
       ],
       {},
     );
     expect(JSON.parse(ok.stdout)).toMatchObject({ runId: "r1", plannerThreadId: "thr_1" });
+    const view = (await t.harness.behavior.callRpc("board", { threadId: "thr_1" })) as BoardView;
+    expect(view.run.settings).toMatchObject({ reviewParts: 2, mergeGate: false });
     // Without a calling thread in the project, the planner works in the project checkout.
     expect(t.spawns[0]!.environment).toEqual({ type: "host", hostId: "host_local", workspace: { type: "unmanaged", path: null } });
     await t.call("blackboard_dispatch", { intents: [{ summary: "Do it" }] }, "thr_1");
@@ -1465,6 +1468,233 @@ describe("blackboard in a shared checkout", () => {
     expect(t.spawns[1]).toMatchObject({ environment: { type: "reuse", environmentId: "env_1" }, providerId: "claude-code" });
     expect(t.spawns[0]!.environment).toEqual({ type: "host", hostId: "host_local", workspace: { type: "unmanaged", path: null } });
     expect(t.spawns[0]!.providerId).toBeUndefined();
+  });
+});
+
+describe("blackboard at scale", () => {
+  const finish = async (t: T, thread: string, summary: string) => {
+    await t.call("blackboard_record_fact", { facts: [observed(`${summary} was measured`)] }, thread);
+    const result = await t.call("blackboard_finish_intent", { status: "done", summary }, thread);
+    expect(isError(result), text(result)).toBe(false);
+  };
+  const toPlanner = (t: T, planner: string) => t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text);
+
+  it("accepts up to 16 parallel workers", async () => {
+    const t = await setup();
+    await expect(t.call("blackboard_start", { request: "Too wide", parallel: 17 }, "thr_origin")).rejects.toThrow(/<=16/);
+    const planner = await startRun(t, { parallel: 16 });
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/up to 16 workers at once/);
+  });
+
+  it("tells the planner of finished intents in one message per batch window", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t, { goals: ["Goal"], parallel: 3 });
+      await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }, { summary: "Third" }] }, planner);
+      // bb's own wake on every child turn is off: the plugin sends the results.
+      expect(t.spawns.slice(1).map((s) => s.parentNotifications)).toEqual(["stuck", "stuck", "stuck"]);
+
+      await finish(t, "thr_2", "one");
+      await vi.advanceTimersByTimeAsync(5_000);
+      await finish(t, "thr_3", "two");
+      expect(toPlanner(t, planner)).toHaveLength(0);
+      // The window runs from the oldest result.
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(toPlanner(t, planner)).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(toPlanner(t, planner)).toHaveLength(1);
+      const digest = toPlanner(t, planner)[0]!;
+      expect(digest).toMatch(/^\[Blackboard\] Run r1, 2 results:/);
+      expect(digest).toMatch(/Intent #\d+ \(First\) is done\. Report: one/);
+      expect(digest).toMatch(/Intent #\d+ \(Second\) is done\. Report: two/);
+      expect(digest).toMatch(/Still at work: #\d+\. Queued: 0\./);
+
+      // The last result goes out at once: nothing else would wake the planner.
+      await finish(t, "thr_4", "three");
+      expect(toPlanner(t, planner)).toHaveLength(2);
+      expect(toPlanner(t, planner)[1]).toMatch(/1 result:[^]*\(Third\) is done[^]*No intent is running or queued now\./);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(toPlanner(t, planner)).toHaveLength(2);
+
+      // An ending that needs a decision does not wait for the window.
+      await t.call("blackboard_dispatch", { intents: [{ summary: "Fourth" }, { summary: "Fifth" }] }, planner);
+      const blocked = await t.call(
+        "blackboard_finish_intent",
+        { status: "blocked", summary: "The registry is down.", handover: { nextTask: "Retry the install", state: "Nothing is installed." } },
+        "thr_5",
+      );
+      expect(isError(blocked), text(blocked)).toBe(false);
+      expect(toPlanner(t, planner)).toHaveLength(3);
+      expect(toPlanner(t, planner)[2]).toMatch(/\(Fourth\) ended as blocked\. Continue it with continues: \[\d+\]\. Report: The registry is down\./);
+      expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Planner: \d+ turns?, 3 messages from the plugin/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sends every result at once when the batch window is 0", async () => {
+    const t = await setup({ settings: { wakeWindowSeconds: 0 } });
+    const planner = await startRun(t, { goals: ["Goal"] });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
+    await finish(t, "thr_2", "one");
+    expect(toPlanner(t, planner)).toHaveLength(1);
+    await finish(t, "thr_3", "two");
+    expect(toPlanner(t, planner)).toHaveLength(2);
+  });
+
+  it("keeps a result that waits for its batch across a plugin reload", async () => {
+    vi.useFakeTimers();
+    try {
+      const t = await setup();
+      const planner = await startRun(t, { goals: ["Goal"] });
+      await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
+      await finish(t, "thr_2", "one");
+      expect(toPlanner(t, planner)).toHaveLength(0);
+      await t.reload();
+      await vi.advanceTimersByTimeAsync(30_000);
+      const digests = toPlanner(t, planner).filter((m) => /1 result:/.test(m));
+      expect(digests).toHaveLength(1);
+      expect(digests[0]).toMatch(/\(First\) is done/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("splits a review's goals among reviewers and tells the planner once", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["A works", "B works", "C works", "D works"], checks: "review" });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Build everything" }] }, planner);
+    await finish(t, "thr_2", "built");
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    const [a, b, c, d] = goalIds(overview);
+    const intent = intentId(overview, "Build everything");
+    const before = toPlanner(t, planner).length;
+
+    const started = text(await t.call("blackboard_request_review", {}, planner));
+    expect(started).toMatch(/Review started with 3 reviewers/);
+    const reviewers = t.spawns.slice(2);
+    expect(reviewers.map((s) => s.title)).toEqual(["Review r1: cycle 1, part 1 of 3", "Review r1: cycle 1, part 2 of 3", "Review r1: cycle 1, part 3 of 3"]);
+    expect(reviewers.every((s) => s.parentNotifications === "stuck")).toBe(true);
+    // Four goals over three reviewers: the first takes two.
+    expect(reviewers[0]!.prompt).toMatch(new RegExp(`1\\. \\(#${a}\\) A works\\n2\\. \\(#${b}\\) B works`));
+    expect(reviewers[0]!.prompt).toMatch(new RegExp(`Other reviewers judge these goals[^\\n]*#${c} C works; #${d} D works`));
+    expect(reviewers[1]!.prompt).toMatch(new RegExp(`1\\. \\(#${c}\\) C works`));
+    expect(reviewers[1]!.prompt).not.toMatch(/\) A works/);
+    expect(isError(await t.call("blackboard_request_review", {}, planner))).toBe(true);
+
+    const pass = { verdict: "pass", kind: "content", evidence: "it is there", sources: [intent] };
+    const fail = { verdict: "fail", kind: "content", evidence: "it is missing", sources: [intent] };
+    for (const r of ["thr_3", "thr_4", "thr_5"]) await t.call("blackboard_begin", {}, r);
+    // A part returns one check per goal of its own.
+    expect(isError(await t.call("blackboard_submit_review", { status: "complete", feedback: "ok", checks: [pass] }, "thr_3"))).toBe(true);
+    expect(isError(await t.call("blackboard_submit_review", { status: "complete", feedback: "A and B hold.", checks: [pass, pass] }, "thr_3"))).toBe(false);
+    expect(isError(await t.call("blackboard_submit_review", { status: "revise", feedback: "C is missing.", checks: [fail] }, "thr_4"))).toBe(false);
+    // Nothing is decided, and the planner is not woken, while a part is still at work.
+    expect(toPlanner(t, planner)).toHaveLength(before);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Budget: cycle 1;/);
+    expect(isError(await t.call("blackboard_finish_run", { status: "complete", summary: "done" }, planner))).toBe(true);
+    expect(isError(await t.call("blackboard_submit_review", { status: "complete", feedback: "D holds.", checks: [pass] }, "thr_5"))).toBe(false);
+
+    const messages = toPlanner(t, planner).slice(before);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/Review #\d+, #\d+, #\d+ of cycle 1: revise\./);
+    expect(messages[0]).toMatch(new RegExp(`Goals that did not pass: #${c}\\.`));
+    expect(messages[0]).toMatch(/Part 2 \(#\d+, revise\): C is missing\./);
+    const after = text(await t.call("blackboard_overview", {}, planner));
+    expect(after).toMatch(/Budget: cycle 2;/);
+    expect(after).toMatch(new RegExp(`#${a} \\[met\\] A works`));
+    expect(after).toMatch(new RegExp(`#${c} \\[open\\] C works`));
+    expect(after).toMatch(new RegExp(`#${d} \\[met\\] D works`));
+    expect(isError(await t.call("blackboard_finish_run", { status: "complete", summary: "done" }, planner))).toBe(true);
+
+    // The next review passes every part, and the run can finish.
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Fix C" }] }, planner);
+    await finish(t, "thr_6", "fixed");
+    const fix = intentId(text(await t.call("blackboard_overview", {}, planner)), "Fix C");
+    await t.call("blackboard_request_review", {}, planner);
+    const again = { ...pass, sources: [fix] };
+    for (const [r, checks] of [["thr_7", [again, again]], ["thr_8", [again]], ["thr_9", [again]]] as const) {
+      await t.call("blackboard_begin", {}, r);
+      expect(isError(await t.call("blackboard_submit_review", { status: "complete", feedback: "holds", checks }, r))).toBe(false);
+    }
+    expect(toPlanner(t, planner).at(-1)).toMatch(/of cycle 2: complete\./);
+    expect(text(await t.call("blackboard_finish_run", { status: "complete", summary: "All four work." }, planner))).toMatch(/finished as complete/);
+  });
+
+  it("fails a split review when one part gives no verdict", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["A works", "B works"], checks: "review" });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Build everything" }] }, planner);
+    await finish(t, "thr_2", "built");
+    const intent = intentId(text(await t.call("blackboard_overview", {}, planner)), "Build everything");
+    const before = toPlanner(t, planner).length;
+    expect(text(await t.call("blackboard_request_review", {}, planner))).toMatch(/2 reviewers/);
+    const pass = { verdict: "pass", kind: "content", evidence: "it is there", sources: [intent] };
+    await t.call("blackboard_begin", {}, "thr_3");
+    await t.call("blackboard_submit_review", { status: "complete", feedback: "A holds.", checks: [pass] }, "thr_3");
+    await t.fail("thr_4", "401 Unauthorized: invalid API key");
+    const messages = toPlanner(t, planner).slice(before);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatch(/of cycle 1: failed\. #\d+ gave no verdict[^]*Request another review\./);
+    expect(isError(await t.call("blackboard_finish_run", { status: "complete", summary: "done" }, planner))).toBe(true);
+  });
+
+  it("measures tokens and time per thread and reports them", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["Goal"] });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Measure the build" }] }, planner);
+    const usage = (totalTokens: number) => [
+      { type: "thread/tokenUsage/updated", data: { tokenUsage: { total: { totalTokens, inputTokens: totalTokens - 500, cachedInputTokens: 1000, outputTokens: 500 } } } },
+    ];
+    t.threadEvents.set("thr_2", usage(48_500));
+    t.threadEvents.set(planner, usage(120_000));
+    await finish(t, "thr_2", "12s");
+    await t.idle("thr_2", "Done.");
+    // The planner's turn ends with nothing left to plan, so the plugin nudges it: its second message.
+    await t.idle(planner);
+
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overview).toMatch(/\[done, cycle 1\] Measure the build[^\n]*queued \d+ s, worked \d+ s, 49k tokens/);
+    expect(overview).toMatch(/Planner: 1 turn, 2 messages from the plugin, 120k tokens/);
+    expect(overview).toMatch(/Workers: 49k tokens; reviewers: 0 tokens \(1 of 1 threads reported a count\)/);
+    expect(overview).toMatch(/Median intent: queued \d+ s, worked \d+ s/);
+    // A worker's own overview leaves the run's cost out.
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Measure the tests" }] }, planner);
+    expect(text(await t.call("blackboard_overview", {}, "thr_3"))).not.toMatch(/Measured so far/);
+
+    const view = (await t.harness.behavior.callRpc("board", { threadId: planner })) as BoardView;
+    expect(view.measure).toMatchObject({ plannerTurns: 1, plannerNotices: 2, plannerTokens: 120_000, workerTokens: 48_500, measured: 1, started: 2 });
+    expect(view.run.settings).toMatchObject({ reviewParts: 3, mergeGate: true });
+    const shown = await t.harness.behavior.runCli(["show", "r1"], {});
+    expect(shown.stdout).toMatch(/Workers: 49k tokens/);
+  });
+
+  it("shows a worker the facts that bear on its intent first, and finds facts by word", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["Goal"], parallel: 2 });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Survey the repository" }] }, planner);
+    const facts = [
+      { ...observed("The parser keeps its token table in a frozen map"), paths: ["src/parser"] },
+      ...Array.from({ length: 34 }, (_, i) => observed(`Unrelated finding number ${i + 1} about the deploy pipeline`)),
+    ];
+    for (let i = 0; i < facts.length; i += 5) {
+      const recorded = await t.call("blackboard_record_fact", { facts: facts.slice(i, i + 5) }, "thr_2");
+      expect(isError(recorded), text(recorded)).toBe(false);
+    }
+    await t.call("blackboard_finish_intent", { status: "done", summary: "surveyed" }, "thr_2");
+
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Add a block rule", writes: ["src/parser/block.ts"] }] }, planner);
+    const brief = t.spawns.at(-1)!.prompt;
+    // The oldest fact leads the brief, because it names the path this intent writes.
+    expect(brief).toMatch(/the 30 of 35 facts closest to your intent, closest first[^\n]*\n- #\d+: The parser keeps its token table in a frozen map/);
+    expect(text(await t.call("blackboard_overview", {}, "thr_3"))).toMatch(/Facts closest to your intent \(20 of 35\):\n- #\d+ [^\n]*The parser keeps its token table/);
+    // The planner still sees the newest facts.
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Recent facts \(20 newest of 35\):\n- #\d+ [^\n]*Unrelated finding number 34/);
+
+    const found = text(await t.call("blackboard_search", { query: "token table" }, "thr_3"));
+    expect(found).toMatch(/The parser keeps its token table/);
+    expect(found).not.toMatch(/Unrelated finding/);
   });
 });
 
@@ -1578,7 +1808,7 @@ describe("blackboard with worktrees", () => {
     expect(readFileSync(join(repo, "src/parser.ts"), "utf8")).toContain("parseBlock");
   });
 
-  it("leaves a conflicting patch unmerged and merges it through a resolver", async () => {
+  it("merges a moved checkout into the worker's worktree before it finishes", async () => {
     const repo = makeRepo();
     const t = await setup({ checkout: repo });
     const planner = await startRun(t, { goals: ["notes are updated"], checks: "review" });
@@ -1589,11 +1819,245 @@ describe("blackboard with worktrees", () => {
     // Meanwhile the same line changes in the checkout.
     write(repo, "notes.txt", "one\n2\nthree\n");
     await t.call("blackboard_record_fact", { facts: [observed("line two is uppercase")] }, w);
-    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "edited" }, w))).toMatch(/does not apply/);
+    const refused = await t.call("blackboard_finish_intent", { status: "done", summary: "edited" }, w);
+    expect(isError(refused)).toBe(true);
+    expect(text(refused)).toMatch(/checkout changed while you worked[^]*conflict with it in notes\.txt[^]*`ours` is the checkout/);
+    // The worktree holds both sides, and the checkout is untouched.
+    const marked = readFileSync(join(t.worktree(w), "notes.txt"), "utf8");
+    expect(marked).toMatch(/<<<<<<< ours\n2\n[^]*=======\nTWO\n>>>>>>> theirs/);
+    expect(readFileSync(join(repo, "notes.txt"), "utf8")).toBe("one\n2\nthree\n");
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "edited" }, w))).toMatch(/still have conflict markers: notes\.txt/);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running, cycle 1\] Edit notes/);
+    // The planner hears nothing while the worker merges.
+    expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(0);
+
+    write(t.worktree(w), "notes.txt", "one\nTWO (2)\nthree\n");
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "edited and merged" }, w))).toMatch(/applied to the checkout/);
+    expect(readFileSync(join(repo, "notes.txt"), "utf8")).toBe("one\nTWO (2)\nthree\n");
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overview).not.toMatch(/\[unmerged/);
+    expect(overview).toMatch(/1 sync with a moved checkout/);
+  });
+
+  it("merges edits to different lines of one file without asking the worker", async () => {
+    const repo = makeRepo();
+    write(repo, "notes.txt", "one\ntwo\nthree\nfour\nfive\n");
+    sh(repo, "commit", "-q", "-am", "longer notes");
+    const t = await setup({ checkout: repo });
+    const planner = await startRun(t, { goals: ["notes are updated"] });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Edit notes", writes: ["notes.txt"] }] }, planner);
+    const w = "thr_2";
+    await t.call("blackboard_begin", {}, w);
+    write(t.worktree(w), "notes.txt", "ONE\ntwo\nthree\nfour\nfive\n");
+    // A line in the context of the worker's edit changes in the checkout, so its patch no longer applies as it is.
+    write(repo, "notes.txt", "one\ntwo\nthree\n4\nfive\n");
+    await t.call("blackboard_record_fact", { facts: [observed("line one is uppercase")] }, w);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "edited" }, w))).toMatch(/applied to the checkout/);
+    expect(readFileSync(join(repo, "notes.txt"), "utf8")).toBe("ONE\ntwo\nthree\n4\nfive\n");
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/1 sync with a moved checkout/);
+  });
+
+  it("lets concurrent intents share a file, and syncs a worktree on request", async () => {
+    const repo = makeRepo();
+    write(repo, "index.ts", "export const routes = [\n  'home',\n  'about',\n  'contact',\n  'help',\n  'legal',\n];\n");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-q", "-m", "index");
+    const t = await setup({ checkout: repo });
+    const planner = await startRun(t, { goals: ["both routes are listed"] });
+    const overlapping = await t.call(
+      "blackboard_dispatch",
+      { intents: [{ summary: "Add the first route", writes: ["src/a.ts", "index.ts"] }, { summary: "Add the last route", writes: ["src/b.ts", "index.ts"] }] },
+      planner,
+    );
+    expect(isError(overlapping)).toBe(true);
+    expect(text(overlapping)).toMatch(/under shares in both intents/);
+    // A path is shared only when each intent lists it under shares.
+    const oneSided = await t.call(
+      "blackboard_dispatch",
+      { intents: [{ summary: "Add the first route", writes: ["src/a.ts"], shares: ["index.ts"] }, { summary: "Add the last route", writes: ["src/b.ts", "index.ts"] }] },
+      planner,
+    );
+    expect(isError(oneSided)).toBe(true);
+    const dispatched = await t.call(
+      "blackboard_dispatch",
+      { intents: [{ summary: "Add the first route", writes: ["src/a.ts"], shares: ["index.ts"] }, { summary: "Add the last route", writes: ["src/b.ts"], shares: ["index.ts"] }] },
+      planner,
+    );
+    expect(isError(dispatched), text(dispatched)).toBe(false);
+    expect(t.spawns[1]!.prompt).toContain("You may change only these paths: src/a.ts, index.ts");
+    expect(t.spawns[1]!.prompt).toMatch(/Other running intents change these files too: index\.ts/);
+
+    const [a, b] = ["thr_2", "thr_3"];
+    await t.call("blackboard_begin", {}, a);
+    await t.call("blackboard_begin", {}, b);
+    expect(text(await t.call("blackboard_sync", {}, b))).toMatch(/has not changed/);
+    write(t.worktree(a), "src/a.ts", "export const a = 1;\n");
+    write(t.worktree(a), "index.ts", "export const routes = [\n  'first',\n  'home',\n  'about',\n  'contact',\n  'help',\n  'legal',\n];\n");
+    await t.call("blackboard_record_fact", { facts: [observed("the first route is listed")] }, a);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "first" }, a))).toMatch(/applied to the checkout/);
+
+    // B asks for A's work while it still holds its own unfinished change.
+    write(t.worktree(b), "src/b.ts", "export const b = 2;\n");
+    write(t.worktree(b), "index.ts", "export const routes = [\n  'home',\n  'about',\n  'contact',\n  'help',\n  'legal',\n  'last',\n];\n");
+    const synced = text(await t.call("blackboard_sync", {}, b));
+    expect(synced).toMatch(/holds the checkout's current state, staged, with your 2 changed files on top/);
+    expect(readFileSync(join(t.worktree(b), "src/a.ts"), "utf8")).toBe("export const a = 1;\n");
+    expect(readFileSync(join(t.worktree(b), "index.ts"), "utf8")).toContain("'first',");
+    expect(readFileSync(join(t.worktree(b), "index.ts"), "utf8")).toContain("'last',");
+    // Only B's own change is its work: A's files are staged as the base.
+    expect(sh(t.worktree(b), "diff", "--name-only")).toBe("index.ts");
+    await t.call("blackboard_record_fact", { facts: [observed("the last route is listed")] }, b);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "last" }, b))).toMatch(/applied to the checkout/);
+    expect(readFileSync(join(repo, "index.ts"), "utf8")).toBe("export const routes = [\n  'first',\n  'home',\n  'about',\n  'contact',\n  'help',\n  'legal',\n  'last',\n];\n");
+  });
+
+  it("checks a patch in its worktree before it reaches the checkout, and returns a failure to its worker", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const planner = await startRun(t, { goals: ["A and B exist"], smokeCheck: "! grep -rq BROKEN src" });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Write module A", writes: ["src/a.ts"] }] }, planner);
+    // The queue arms once the checkout itself passes the check.
+    await vi.waitFor(async () => expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Merge queue: on/));
+    const toPlanner = () => t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text);
+    const toWorker = (id: string) => t.sends.filter((s) => s.threadId === id).map((s) => s.input[0]!.text);
+
+    const a = "thr_2";
+    await t.call("blackboard_begin", {}, a);
+    write(t.worktree(a), "src/a.ts", "export const a = BROKEN;\n");
+    await t.call("blackboard_record_fact", { facts: [observed("a.ts exports a")] }, a);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "A written" }, a))).toMatch(/in the merge queue/);
+    await vi.waitFor(() => expect(toWorker(a).some((m) => /smoke check `! grep -rq BROKEN src` failed/.test(m))).toBe(true));
+    // The failing patch never reached the checkout, the intent is open again, and the planner was not woken.
+    expect(existsSync(join(repo, "src/a.ts"))).toBe(false);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running, cycle 1\] Write module A/);
+    expect(toPlanner()).toHaveLength(0);
+
+    write(t.worktree(a), "src/a.ts", "export const a = 1;\n");
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "A written and fixed" }, a))).toMatch(/in the merge queue/);
+    await vi.waitFor(() => expect(toPlanner().some((m) => /Intent #\d+ \(Write module A\) is done; 1 file is in the checkout/.test(m))).toBe(true));
+    expect(readFileSync(join(repo, "src/a.ts"), "utf8")).toBe("export const a = 1;\n");
+    let overview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overview).toMatch(/\[done, cycle 1\] Write module A[^\n]*merge \d+ s/);
+    expect(overview).toMatch(/the smoke check failed on its patch 1 time before the checkout/);
+    expect(overview).toMatch(/Merge queue: 1 smoke check failure before the checkout/);
+    // The worker's thread is archived once its patch is in.
+    expect(t.archived).toContain(a);
+
+    // A patch that fails twice stays out of the checkout, and the planner decides.
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Write module B", writes: ["src/b.ts"] }] }, planner);
+    const b = "thr_3";
+    await t.call("blackboard_begin", {}, b);
+    write(t.worktree(b), "src/b.ts", "export const b = BROKEN;\n");
+    await t.call("blackboard_record_fact", { facts: [observed("b.ts exports b")] }, b);
+    await t.call("blackboard_finish_intent", { status: "done", summary: "B written" }, b);
+    await vi.waitFor(() => expect(toWorker(b).some((m) => /smoke check/.test(m))).toBe(true));
+    await t.call("blackboard_finish_intent", { status: "done", summary: "B written again" }, b);
+    await vi.waitFor(() => expect(toPlanner().some((m) => /Write module B\) finished, but its patch is not in the checkout: the smoke check[^]*failed on this patch 2 times/.test(m))).toBe(true));
+    expect(existsSync(join(repo, "src/b.ts"))).toBe(false);
+    overview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overview).toMatch(/\[unmerged, cycle 1\] Write module B/);
+    expect(isError(await t.call("blackboard_request_review", {}, planner))).toBe(true);
+  });
+
+  it("gives a patch back to its worker when other work lands during its smoke check", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    // The check is slow enough for a second worker to finish while it runs.
+    const planner = await startRun(t, { goals: ["notes are updated"], smokeCheck: "sleep 0.4; ! grep -rq BROKEN src" });
+    await t.call(
+      "blackboard_dispatch",
+      { intents: [{ summary: "Uppercase line two", shares: ["notes.txt"] }, { summary: "Number line two", shares: ["notes.txt"] }] },
+      planner,
+    );
+    await vi.waitFor(async () => expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Merge queue: on/), { timeout: 5000 });
+    const [a, b] = ["thr_2", "thr_3"];
+    await t.call("blackboard_begin", {}, a);
+    await t.call("blackboard_begin", {}, b);
+    write(t.worktree(a), "notes.txt", "one\nTWO\nthree\n");
+    write(t.worktree(b), "notes.txt", "one\n2\nthree\n");
+    await t.call("blackboard_record_fact", { facts: [observed("line two is uppercase")] }, a);
+    await t.call("blackboard_record_fact", { facts: [observed("line two is a number")] }, b);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "uppercased" }, a))).toMatch(/in the merge queue/);
+    // Nothing has reached the checkout yet, so B's patch still applies and joins the queue.
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "numbered" }, b))).toMatch(/in the merge queue/);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[merging, cycle 1\] Number line two[^\n]*the smoke check is running on its patch/);
+    // A worker in the queue cannot change the board, and a review must wait for it.
+    expect(text(await t.call("blackboard_record_fact", { facts: [observed("late")] }, b))).toMatch(/in the merge queue/);
+    expect(text(await t.call("blackboard_request_review", {}, planner))).toMatch(/still running, waiting, or merging/);
+
+    // A lands first. B passed its check on a checkout that has since moved, and now conflicts.
+    await vi.waitFor(() => expect(t.sends.some((s) => s.threadId === b && /passed the smoke check, but other work reached the checkout/.test(s.input[0]!.text))).toBe(true), {
+      timeout: 5000,
+    });
+    expect(readFileSync(join(repo, "notes.txt"), "utf8")).toBe("one\nTWO\nthree\n");
+    expect(readFileSync(join(t.worktree(b), "notes.txt"), "utf8")).toMatch(/<<<<<<< ours\nTWO\n[^]*=======\n2\n>>>>>>> theirs/);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running, cycle 1\] Number line two/);
+
+    write(t.worktree(b), "notes.txt", "one\nTWO (2)\nthree\n");
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "numbered and merged" }, b))).toMatch(/in the merge queue/);
+    await vi.waitFor(() => expect(readFileSync(join(repo, "notes.txt"), "utf8")).toBe("one\nTWO (2)\nthree\n"), { timeout: 5000 });
+    await vi.waitFor(async () => expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[done, cycle 1\] Number line two/));
+    // The planner heard only of the two results, never of the conflict.
+    const heard = t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text).join("\n");
+    expect(heard).toMatch(/\(Uppercase line two\) is done/);
+    expect(heard).toMatch(/\(Number line two\) is done/);
+    expect(heard).not.toMatch(/conflict|unmerged|not in the checkout/);
+  });
+
+  it("resumes the merge queue after a plugin reload", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const planner = await startRun(t, { goals: ["A exists"], smokeCheck: "sleep 0.3; ! grep -rq BROKEN src" });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Write module A", writes: ["src/a.ts"] }] }, planner);
+    await vi.waitFor(async () => expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Merge queue: on/), { timeout: 5000 });
+    const a = "thr_2";
+    await t.call("blackboard_begin", {}, a);
+    write(t.worktree(a), "src/a.ts", "export const a = 1;\n");
+    await t.call("blackboard_record_fact", { facts: [observed("a.ts exports a")] }, a);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "A written" }, a))).toMatch(/in the merge queue/);
+    // The reload drops the check that was running. The board still says the intent is merging.
+    await t.reload();
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[merging, cycle 1\] Write module A/);
+    expect(existsSync(join(repo, "src/a.ts"))).toBe(false);
+    await vi.waitFor(() => expect(existsSync(join(repo, "src/a.ts"))).toBe(true), { timeout: 8000 });
+    await vi.waitFor(() => expect(t.sends.some((s) => s.threadId === planner && /\(Write module A\) is done/.test(s.input[0]!.text))).toBe(true));
+  }, 15_000);
+
+  it("applies patches unchecked when the run turns the merge queue off", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const planner = await startRun(t, { goals: ["A exists"], smokeCheck: "! grep -rq BROKEN src", mergeGate: false });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Write module A", writes: ["src/a.ts"] }] }, planner);
+    const a = "thr_2";
+    await t.call("blackboard_begin", {}, a);
+    write(t.worktree(a), "src/a.ts", "export const a = BROKEN;\n");
+    await t.call("blackboard_record_fact", { facts: [observed("a.ts exports a")] }, a);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "A written" }, a))).toMatch(/applied to the checkout/);
+    expect(existsSync(join(repo, "src/a.ts"))).toBe(true);
+    await vi.waitFor(() => expect(t.sends.some((s) => s.threadId === planner && /smoke check[^]*failed[^]*after intent/.test(s.input[0]!.text))).toBe(true));
+    expect(text(await t.call("blackboard_overview", {}, planner))).not.toMatch(/Merge queue:/);
+  });
+
+  it("leaves a patch the planner held unmerged when it conflicts, and merges it through a resolver", async () => {
+    const repo = makeRepo();
+    const t = await setup({ checkout: repo });
+    const planner = await startRun(t, { goals: ["notes are updated"], checks: "review" });
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Edit notes", writes: ["src/main.ts"] }] }, planner);
+    const w = "thr_2";
+    await t.call("blackboard_begin", {}, w);
+    write(t.worktree(w), "notes.txt", "one\nTWO\nthree\n");
+    await t.call("blackboard_record_fact", { facts: [observed("line two is uppercase")] }, w);
+    expect(text(await t.call("blackboard_finish_intent", { status: "done", summary: "edited", outsideReason: "the notes belong here" }, w))).toMatch(/not applied/);
     const overview = text(await t.call("blackboard_overview", {}, planner));
     expect(overview).toMatch(/unmerged/);
     const id = intentId(overview, "Edit notes");
+    // The planner is told once, not again in a digest.
+    expect(t.sends.filter((s) => s.threadId === planner)).toHaveLength(1);
 
+    // The same line changes in the checkout before the planner accepts the patch.
+    write(repo, "notes.txt", "one\n2\nthree\n");
+    const conflict = await t.call("blackboard_integrate", { intentId: id, allowOutside: true }, planner);
+    expect(isError(conflict)).toBe(true);
     await t.idle(planner);
     expect(t.sends.at(-1)!.input[0]!.text).toMatch(/unmerged/);
 

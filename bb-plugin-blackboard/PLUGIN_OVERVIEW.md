@@ -18,10 +18,18 @@ reviewer passes every criterion.
 - Handovers: a worker that stops early records the next task and what it
   ruled out, and the worker that continues the intent starts from that.
 - Automatic patches: each worker's changes are checked against its paths and
-  applied to the planner's checkout, followed by your smoke check. Nothing is
-  committed.
-- A reviewer per cycle that checks the whole result in a clean worktree and
-  returns one verdict per goal. Failed goals start the next cycle.
+  applied to the planner's checkout. Nothing is committed.
+- A merge queue: your smoke check runs on each patch in its worker's worktree
+  before the patch reaches the checkout. A failure goes back to that worker.
+- Up to 16 workers at once. Workers that must all touch one file, such as a
+  package manifest, list it as shared, and each merges the others' edits.
+- Batched results: the planner gets one message for the intents that finished
+  in the last 20 seconds, not one wake per worker.
+- Up to three reviewers per cycle that split the goals, check the whole result
+  in clean worktrees, and return one verdict per goal. Failed goals start the
+  next cycle.
+- Measurement: time queued, worked, and merging per intent, tokens per thread,
+  and planner turns, in the overview and the Board tab.
 - Lessons from finished runs. You adopt them, and later runs in the same
   project see them.
 - A list of the skills, tools, and access that workers needed and did not have.
@@ -36,9 +44,9 @@ reviewer passes every criterion.
 ## How it works
 
 The board and the patches live in this plugin's storage on the bb server.
-Workers and reviewers are child threads of the planner, so bb wakes the planner
-when one finishes. The plugin starts queued intents as dependencies finish and
-slots free up. The checkout must be on the bb server's machine. It needs no
+Workers and reviewers are child threads of the planner. The plugin, not bb,
+tells the planner when they finish, so several results cost it one turn. The
+plugin starts queued intents as dependencies finish and slots free up. The checkout must be on the bb server's machine. It needs no
 account, API key, or external service.
 
 The workflow follows the planner, worker, and knowledge-graph design of

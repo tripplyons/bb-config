@@ -18,7 +18,7 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
 import { rpcContract, type BoardView, type NodeView } from "./rpc";
-import { ago, cap, minutes, source } from "./format";
+import { ago, cap, costOf, minutes, source, span, tokenCount } from "./format";
 
 export const TAB_ID = "board";
 
@@ -42,6 +42,7 @@ const DOT: Record<string, DotStyle> = {
   running: { className: "bg-primary animate-pulse", label: "Running" },
   queued: { className: "border border-muted-foreground/60", label: "Queued" },
   waiting: { className: "border-2 border-primary", label: "Waiting for an answer" },
+  merging: { className: "bg-primary/60 animate-pulse", label: "In the merge queue" },
   unmerged: { className: "border-2 border-destructive", label: "Not merged" },
   done: { className: "bg-muted-foreground/70", label: "Done" },
   blocked: { className: "bg-destructive", label: "Blocked" },
@@ -196,7 +197,10 @@ function RunDetails({ view }: { view: BoardView }) {
         <DetailRow label="Intents">
           {used} of {s.maxIntents} used, {s.parallel} at once
         </DetailRow>
-        <DetailRow label="Review">{s.review ? `Required, ${checks}` : `Not required, ${checks}`}</DetailRow>
+        <DetailRow label="Review">
+          {s.review ? `Required, ${checks}` : `Not required, ${checks}`}
+          {s.reviewParts > 1 ? `, up to ${s.reviewParts} reviewers` : ""}
+        </DetailRow>
         <DetailRow label="Workspace">{workspace}</DetailRow>
         <DetailRow label="Workers" align="start">
           {s.workers.length ? [...new Set(s.workers.map(target))].join(", ") : target(null)}
@@ -205,11 +209,45 @@ function RunDetails({ view }: { view: BoardView }) {
         {s.smokeCheck && (
           <DetailRow label="Smoke check">
             <code className="font-mono text-[11px]">{s.smokeCheck}</code>
+            {s.mergeGate && s.workspace === "worktree" ? ", before each merge" : ""}
           </DetailRow>
         )}
         {run.deadlineAt !== null && (
           <DetailRow label="Deadline">
             {run.deadlineAt > Date.now() ? `In ${minutes(run.deadlineAt - Date.now())}` : `Passed ${minutes(Date.now() - run.deadlineAt)} ago`}
+          </DetailRow>
+        )}
+      </dl>
+    </InfoSection>
+  );
+}
+
+/** What the run cost so far: planner wakes, tokens, and where an intent's time went. */
+function Measured({ view }: { view: BoardView }) {
+  const m = view.measure;
+  if (!m.plannerTurns && !m.started) return null;
+  const tokens = m.workerTokens + m.reviewerTokens + (m.plannerTokens ?? 0);
+  const medians = [
+    m.medianQueued !== null ? `queued ${span(m.medianQueued)}` : "",
+    m.medianWorked !== null ? `worked ${span(m.medianWorked)}` : "",
+    m.medianMerge !== null ? `merge ${span(m.medianMerge)}` : "",
+  ].filter(Boolean);
+  return (
+    <InfoSection label="Measured">
+      <dl className="space-y-1 px-1.5 text-xs">
+        <DetailRow label="Planner">
+          {m.plannerTurns} {m.plannerTurns === 1 ? "turn" : "turns"}, {m.plannerNotices} {m.plannerNotices === 1 ? "message" : "messages"} from the plugin
+          {m.plannerTokens !== null ? `, ${tokenCount(m.plannerTokens)} tokens` : ""}
+        </DetailRow>
+        {tokens > 0 && (
+          <DetailRow label="Tokens" align="start">
+            {tokenCount(m.workerTokens)} workers, {tokenCount(m.reviewerTokens)} reviewers ({m.measured} of {m.started} threads reported)
+          </DetailRow>
+        )}
+        {medians.length > 0 && <DetailRow label="Median intent">{cap(medians.join(", "))}</DetailRow>}
+        {(m.gateFailures > 0 || m.syncs > 0) && (
+          <DetailRow label="Merge queue">
+            {m.gateFailures} {m.gateFailures === 1 ? "failure" : "failures"} caught, {m.syncs} {m.syncs === 1 ? "sync" : "syncs"}
           </DetailRow>
         )}
       </dl>
@@ -259,15 +297,20 @@ function Goals({ goals }: { goals: NodeView[] }) {
   );
 }
 
-const INTENT_ORDER = ["running", "waiting", "unmerged", "queued", "blocked", "exhausted", "done", "stopped", "skipped"];
+/** Statuses of an intent that is not finished. */
+const LIVE = ["running", "waiting", "merging", "queued"];
+const INTENT_ORDER = ["running", "waiting", "merging", "unmerged", "queued", "blocked", "exhausted", "done", "stopped", "skipped"];
 
 function IntentDetails({ intent }: { intent: NodeView }) {
   const d = intent.data;
   const smoke = d.smoke as { status?: unknown; exitCode?: unknown; tail?: unknown } | undefined;
   const deps = numbers(d.dependsOn);
   const paths = strings(d.files).length ? strings(d.files) : strings(d.writes);
-  const live = ["running", "waiting", "queued"].includes(intent.status);
+  const live = LIVE.includes(intent.status);
   const continues = numbers(d.continues);
+  const shares = strings(d.shares);
+  const cost = costOf(intent);
+  const gateFailures = num(d.gateFailures) ?? 0;
   const handover = d.handover as { nextTask?: unknown } | undefined;
   return (
     <>
@@ -277,10 +320,17 @@ function IntentDetails({ intent }: { intent: NodeView }) {
           {paths.length > 4 ? `  +${paths.length - 4}` : ""}
         </Muted>
       )}
+      {shares.length > 0 && <Muted>Shares {shares.join(", ")} with other intents</Muted>}
       {intent.status === "queued" && deps.length > 0 && <Muted>Starts after {deps.map((x) => `#${x}`).join(", ")}</Muted>}
       {continues.length > 0 && <Muted>Continues {continues.map((x) => `#${x}`).join(", ")}</Muted>}
       {!live && str(d.report) && <Muted>{str(d.report)!.slice(0, 220)}</Muted>}
       {!live && str(handover?.nextTask) && <Muted>Handover, next task: {str(handover?.nextTask)!.slice(0, 220)}</Muted>}
+      {cost && <Muted>{cap(cost)}</Muted>}
+      {gateFailures > 0 && (
+        <Muted tone={intent.status === "done" ? undefined : "bad"}>
+          The smoke check failed on its patch {gateFailures === 1 ? "once" : `${gateFailures} times`} before the checkout
+        </Muted>
+      )}
       {str(d.integrationError) && <Muted tone="bad">{cap(str(d.integrationError)!)}</Muted>}
       {str(d.error) && <Muted tone="bad">{cap(str(d.error)!)}</Muted>}
       {smoke?.status === "failed" && (
@@ -296,7 +346,7 @@ function IntentDetails({ intent }: { intent: NodeView }) {
 function Intents({ intents, highlight }: { intents: NodeView[]; highlight: number | null }) {
   const navigate = useBbNavigate();
   const sorted = [...intents].sort((a, b) => INTENT_ORDER.indexOf(a.status) - INTENT_ORDER.indexOf(b.status) || b.id - a.id);
-  const live = intents.filter((i) => ["running", "waiting", "queued"].includes(i.status)).length;
+  const live = intents.filter((i) => LIVE.includes(i.status)).length;
   return (
     <InfoSection label="Intents" count={intents.length} accessory={live ? <span className="text-xs text-muted-foreground">{live} live</span> : undefined}>
       {sorted.length === 0 ? (
@@ -342,24 +392,32 @@ function Reviews({ reviews, goals, highlight }: { reviews: NodeView[]; goals: No
   if (!reviews.length) return null;
   const newest = [...reviews].reverse();
   return (
-    <InfoSection label="Reviews" count={reviews.length}>
+    <InfoSection label="Reviews" count={new Set(reviews.map((r) => num(r.data.group) ?? r.id)).size}>
       <ul className="space-y-0.5">
-        {newest.map((review, index) => {
+        {newest.map((review) => {
           const checks = (Array.isArray(review.data.checks) ? review.data.checks : []) as Check[];
           const checkIn = numbers(review.data.checkIn);
-          const expanded = index === 0 || review.id === highlight;
+          // A part of a split review judges only its own goals, in their order.
+          const goalIds = numbers(review.data.goalIds);
+          const judged = goalIds.length ? goalIds.map((id) => goals.find((g) => g.id === id)) : goals;
+          const parts = num(review.data.parts) ?? 1;
+          const tokens = num((review.data.usage as { total?: unknown } | undefined)?.total);
+          const group = (r: NodeView) => num(r.data.group) ?? r.id;
+          const expanded = group(review) === group(newest[0]!) || review.id === highlight;
           return (
             <Row
               key={review.id}
               tooltip={`Review #${review.id}`}
               highlight={review.id === highlight}
               mark={<Dot status={review.status} />}
-              title={`Cycle ${num(review.data.cycle) ?? "?"}`}
+              title={`Cycle ${num(review.data.cycle) ?? "?"}${parts > 1 ? `, part ${num(review.data.part) ?? "?"} of ${parts}` : ""}`}
               trailing={DOT[review.status]?.label ?? review.status}
               onSelect={review.threadId ? () => navigate.toThread(review.threadId!) : undefined}
               details={
                 <>
                   {str(review.data.feedback) && <Muted>{str(review.data.feedback)}</Muted>}
+                  {review.status === "running" && goalIds.length > 0 && <Muted>Judges goals {goalIds.map((g) => `#${g}`).join(", ")}</Muted>}
+                  {tokens !== null && tokens > 0 && <Muted>{tokenCount(tokens)} tokens</Muted>}
                   {str(review.data.error) && <Muted tone="bad">{cap(str(review.data.error)!)}</Muted>}
                   {checkIn.length > 0 && <Muted tone="bad">Failed twice in a row: {checkIn.map((g) => `#${g}`).join(", ")}. The planner will ask you.</Muted>}
                   {expanded &&
@@ -369,7 +427,7 @@ function Reviews({ reviews, goals, highlight }: { reviews: NodeView[]; goals: No
                           <Dot status={typeof check.verdict === "string" ? check.verdict : "unknown"} />
                         </span>
                         <div className="min-w-0 space-y-0.5">
-                          <p className="text-xs text-foreground">{goals[i]?.summary ?? `Goal ${i + 1}`}</p>
+                          <p className="text-xs text-foreground">{judged[i]?.summary ?? `Goal ${i + 1}`}</p>
                           {str(check.evidence) && <Muted>{str(check.evidence)}</Muted>}
                           {(check.commands ?? []).map((c, j) => (
                             <Muted key={j} mono>
@@ -499,6 +557,7 @@ export function BoardTab({ threadId }: { threadId: string }) {
           />
         </InfoSection>
       )}
+      <Measured view={data} />
       <RunDetails view={data} />
     </div>
   );

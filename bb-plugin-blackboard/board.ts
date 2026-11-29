@@ -11,6 +11,7 @@
 //   depends_on    intent → intent      (the downstream intent waits for it)
 
 import type Database from "better-sqlite3";
+import { intentTimes, type IntentTimes } from "./format.js";
 
 export const MIGRATIONS: string[] = [
   `CREATE TABLE runs (
@@ -105,6 +106,20 @@ export const MIGRATIONS: string[] = [
     created_at INTEGER NOT NULL,
     PRIMARY KEY (run_id, name)
   )`,
+  `ALTER TABLE runs ADD COLUMN stats TEXT NOT NULL DEFAULT '{}'`,
+  // Ranked text search over every node. The triggers keep it in step with nodes.
+  `CREATE VIRTUAL TABLE nodes_fts USING fts5(summary, detail, data, tokenize = 'porter unicode61')`,
+  `CREATE TRIGGER nodes_fts_insert AFTER INSERT ON nodes BEGIN
+    INSERT INTO nodes_fts (rowid, summary, detail, data) VALUES (new.id, new.summary, COALESCE(new.detail, ''), new.data);
+  END`,
+  `CREATE TRIGGER nodes_fts_delete AFTER DELETE ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE rowid = old.id;
+  END`,
+  `CREATE TRIGGER nodes_fts_update AFTER UPDATE OF summary, detail, data ON nodes BEGIN
+    DELETE FROM nodes_fts WHERE rowid = old.id;
+    INSERT INTO nodes_fts (rowid, summary, detail, data) VALUES (new.id, new.summary, COALESCE(new.detail, ''), new.data);
+  END`,
+  `INSERT INTO nodes_fts (rowid, summary, detail, data) SELECT id, summary, COALESCE(detail, ''), data FROM nodes`,
 ];
 
 // ---------------------------------------------------------------- types
@@ -149,6 +164,29 @@ export interface RunSettings {
   workers: Target[];
   reviewer: Target;
   workerVisibility: "visible" | "hidden";
+  /** Most reviewers per cycle. The goals are split among them. */
+  reviewParts: number;
+  /** When true, a patch reaches the checkout only after the smoke check passes on it in the worker's worktree. */
+  mergeGate: boolean;
+}
+
+/** Tokens a thread used, as its provider reported them. */
+export interface Usage {
+  total: number;
+  input: number;
+  cached: number;
+  output: number;
+}
+
+/** What the plugin measured about a run's planner. Intents and reviews carry their own figures. */
+export interface RunStats {
+  /** Turns the planner thread finished. */
+  plannerTurns?: number;
+  /** Messages the plugin sent to the planner thread. */
+  plannerNotices?: number;
+  plannerTokens?: Usage | null;
+  /** The newest smoke check result for the checkout itself. The merge queue runs only while it passed. */
+  checkoutSmoke?: { status: "passed" | "failed"; at: number } | null;
 }
 
 export interface TodoItem {
@@ -178,6 +216,7 @@ export interface Run {
   createdAt: number;
   updatedAt: number;
   finishedAt: number | null;
+  stats: RunStats;
 }
 
 export type NodeKind = "goal" | "constraint" | "intent" | "fact" | "hint" | "question" | "review" | "fix" | "message";
@@ -208,9 +247,13 @@ export type IntentStatus =
   | "exhausted"
   | "stopped"
   | "skipped"
+  // The worker finished, and the smoke check is running on its patch before the patch reaches the checkout.
+  | "merging"
   // Finished, but its patch is not in the checkout yet.
   | "unmerged";
-export const LIVE_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting"];
+export const LIVE_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging"];
+/** Every status that counts against the run's intent budget. */
+export const COUNTED_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging", "done", "blocked", "exhausted", "stopped", "unmerged"];
 export const SETTLED_INTENT: readonly IntentStatus[] = [
   "done",
   "blocked",
@@ -314,6 +357,7 @@ function toRun(row: Row): Run {
     createdAt: Number(row.created_at),
     updatedAt: Number(row.updated_at),
     finishedAt: (row.finished_at as number | null) ?? null,
+    stats: parseJson<RunStats>(row.stats, {}),
   };
 }
 
@@ -351,6 +395,8 @@ export function defaultRunSettings(): RunSettings {
     workers: [emptyTarget()],
     reviewer: emptyTarget(),
     workerVisibility: "visible",
+    reviewParts: 1,
+    mergeGate: false,
   };
 }
 
@@ -382,6 +428,28 @@ export function normalizeWritePath(path: string): string {
   return clean;
 }
 
+/** A fact's paths in repository-relative form. A path that is not inside the repository is dropped. */
+function factPaths(paths: readonly string[] | undefined): string[] {
+  const out = new Set<string>();
+  for (const path of paths ?? []) {
+    try {
+      out.add(normalizeWritePath(path));
+    } catch {
+      // A fact may name a path outside the repository; it does not help ranking.
+    }
+  }
+  return [...out].slice(0, 20);
+}
+
+const STOP_WORDS = new Set(
+  "the and for with that this from into are was were has have had not but its their they them then than when where which while will would should could can may must use uses used using add adds added make makes made run runs each every all any one two new out off per via also only more most some such does did done been being about after before under over between".split(" "),
+);
+
+/** The distinct words of a text that can tell one subject from another. */
+function terms(text: string): string[] {
+  return [...new Set(text.toLowerCase().match(/[\p{L}\p{N}_]{3,}/gu) ?? [])].filter((t) => !STOP_WORDS.has(t));
+}
+
 function overlaps(a: readonly string[], b: readonly string[]): boolean {
   const inside = (p: string, d: string) => p === d || p.startsWith(`${d}/`);
   return a.some((x) => b.some((y) => inside(x, y) || inside(y, x)));
@@ -399,6 +467,11 @@ export interface IntentSpec {
   priority?: number;
   /** Paths, relative to the repository root, the intent may change. */
   writes?: string[];
+  /**
+   * Paths the intent may change at the same time as other intents that also
+   * list them, such as a package manifest or a route index. They count as writes.
+   */
+  shares?: string[];
   /** Unmerged intents whose patches this intent merges into the checkout. */
   resolves?: number[];
   /** Blocked, exhausted, or stopped intents whose work this intent continues from their handovers. */
@@ -420,6 +493,51 @@ export interface ReviewSpec {
   checks: ReviewCheck[];
 }
 
+/** A whole review: every part that one request started, and what they found together. */
+export interface ReviewOutcome {
+  /** The id of the review's first part, which names the review. */
+  group: number;
+  /** The id of its last part. Nodes after it came after the review. */
+  lastId: number;
+  cycle: number;
+  status: "running" | "complete" | "revise" | "failed";
+  parts: BoardNode[];
+  /** The newest check for each goal the parts covered, by goal id. */
+  checks: Map<number, ReviewCheck>;
+  checkIn: number[];
+}
+
+/** What a run cost and where its time went. Token counts cover only threads whose provider reported them. */
+export interface RunMeasure {
+  plannerTurns: number;
+  plannerNotices: number;
+  plannerTokens: number | null;
+  workerTokens: number;
+  reviewerTokens: number;
+  /** Intents and reviews with a token count, of those that started. */
+  measured: number;
+  started: number;
+  medianQueued: number | null;
+  medianWorked: number | null;
+  medianMerge: number | null;
+  /** Times the smoke check failed on a patch before it reached the checkout. */
+  gateFailures: number;
+  /** Times a worker's worktree was brought up to a checkout that had moved. */
+  syncs: number;
+}
+
+function median(values: number[]): number | null {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
+}
+
+/** The id that a review's parts share. A review from before parts is its own group. */
+export function reviewGroup(review: BoardNode): number {
+  return Number(review.data.group ?? review.id);
+}
+
 export interface FactSpec {
   summary: string;
   detail?: string;
@@ -428,6 +546,8 @@ export interface FactSpec {
   source: FactSource;
   negative?: boolean;
   parents?: number[];
+  /** Files or directories the fact is about, relative to the repository root. */
+  paths?: string[];
 }
 
 export interface LessonSpec {
@@ -538,7 +658,7 @@ export class Board {
     patch: Partial<
       Pick<
         Run,
-        "plannerThreadId" | "status" | "todo" | "summary" | "nudgeFingerprint" | "finishedAt" | "settings" | "environmentId" | "cycle" | "baselineCommit" | "context"
+        "plannerThreadId" | "status" | "todo" | "summary" | "nudgeFingerprint" | "finishedAt" | "settings" | "environmentId" | "cycle" | "baselineCommit" | "context" | "stats"
       >
     >,
   ): Run {
@@ -556,6 +676,7 @@ export class Board {
       nudgeFingerprint: ["nudge_fingerprint", (v) => v],
       finishedAt: ["finished_at", (v) => v],
       settings: ["settings", (v) => JSON.stringify(v)],
+      stats: ["stats", (v) => JSON.stringify(v)],
     };
     for (const [key, value] of Object.entries(patch)) {
       const entry = map[key];
@@ -728,7 +849,28 @@ export class Board {
     }));
   }
 
+  /**
+   * Finds a run's nodes by text, best match first. Words are matched by stem
+   * and prefix and ranked with BM25, with the summary weighted highest. A
+   * query that matches no word falls back to a substring match.
+   */
   search(runId: string, query: string, limit: number): BoardNode[] {
+    const terms = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 24);
+    if (terms.length) {
+      try {
+        const match = terms.map((t) => (t.length >= 3 ? `"${t}"*` : `"${t}"`)).join(" OR ");
+        const rows = this.db
+          .prepare(
+            `SELECT n.* FROM nodes_fts JOIN nodes n ON n.id = nodes_fts.rowid
+             WHERE nodes_fts MATCH ? AND n.run_id = ?
+             ORDER BY bm25(nodes_fts, 8.0, 3.0, 1.0), n.id DESC LIMIT ?`,
+          )
+          .all(match, runId, limit) as Row[];
+        if (rows.length) return rows.map(toNode);
+      } catch {
+        // A database without the index still answers through the scan below.
+      }
+    }
     const like = `%${query.replace(/[%_\\]/g, (c) => `\\${c}`)}%`;
     return (
       this.db
@@ -871,7 +1013,7 @@ export class Board {
       throw new BoardError(`the run's deadline has passed. Verify what exists and finish the run.`);
     }
     if (this.liveReview(runId)) throw new BoardError(`a review is in progress; wait for its result before you dispatch`);
-    const used = this.countNodes(runId, "intent", ["queued", "running", "waiting", "done", "blocked", "exhausted", "stopped", "unmerged"]);
+    const used = this.countNodes(runId, "intent", COUNTED_INTENT);
     if (used + specs.length > run.settings.maxIntents) {
       throw new BoardError(
         `the run's budget is ${run.settings.maxIntents} intents and ${used} are used. Verify what exists and finish the run, or ask the user to raise the budget.`,
@@ -927,7 +1069,8 @@ export class Board {
           dependsOn.push(id);
         }
         const resolves: number[] = [];
-        const writes = new Set((spec.writes ?? []).map(normalizeWritePath));
+        const shares = [...new Set((spec.shares ?? []).map(normalizeWritePath))];
+        const writes = new Set([...(spec.writes ?? []).map(normalizeWritePath), ...shares]);
         for (const id of spec.resolves ?? []) {
           const target = this.requireNode(id, runId, "intent");
           const partial = ["exhausted", "blocked", "stopped"].includes(target.status) && Boolean(target.data.patch);
@@ -957,9 +1100,13 @@ export class Board {
         for (const other of [...live, ...added]) {
           if (mine.has(other.id) || resolves.includes(other.id)) continue;
           const theirs = (other.data.writes as string[] | undefined) ?? [];
-          if (writeList.length && theirs.length && overlaps(writeList, theirs)) {
+          // Two intents may meet on a path only when both list it under shares.
+          const theirShares = (other.data.shares as string[] | undefined) ?? [];
+          const myOwn = writeList.filter((w) => !shares.includes(w));
+          const theirOwn = theirs.filter((w) => !theirShares.includes(w));
+          if (overlaps(myOwn, theirs) || overlaps(writeList, theirOwn)) {
             throw new BoardError(
-              `intent "${oneLine(spec.summary, 60)}" may write the same paths as #${other.id} (${theirs.join(", ")}). Keep the writes of concurrent intents disjoint, or add dependsOn: [${other.id}].`,
+              `intent "${oneLine(spec.summary, 60)}" may write the same paths as #${other.id} (${theirs.join(", ")}). Keep the writes of concurrent intents disjoint, add dependsOn: [${other.id}], or list a file both must change under shares in both intents.`,
             );
           }
         }
@@ -987,6 +1134,7 @@ export class Board {
             attempts: 0,
             cycle: run.cycle,
             writes: writeList,
+            shares,
             resolves,
             continues,
             target: rotation % workerCount,
@@ -1047,8 +1195,17 @@ export class Board {
     return this.updateNode(intentId, {
       status: "running",
       threadId,
-      data: { startedAt: this.now(), attempts: Number(intent.data.attempts ?? 0) + 1 },
+      data: {
+        startedAt: this.now(),
+        ...(typeof intent.data.firstStartedAt === "number" ? {} : { firstStartedAt: this.now() }),
+        attempts: Number(intent.data.attempts ?? 0) + 1,
+      },
     });
+  }
+
+  /** Records what the plugin measured about an intent or a review, such as its thread's token use. */
+  recordUsage(nodeId: number, usage: Usage): BoardNode {
+    return this.updateNode(nodeId, { data: { usage } });
   }
 
   finishIntent(
@@ -1060,6 +1217,8 @@ export class Board {
       origin: string;
       error?: string;
       extra?: Record<string, unknown>;
+      /** True when the planner already knows, or will hear another way. */
+      quiet?: boolean;
     },
   ): BoardNode {
     const intent = this.requireNode(intentId, undefined, "intent");
@@ -1077,16 +1236,92 @@ export class Board {
         finishedAt: this.now(),
         finishedBy: report.origin,
         ...(report.error ? { error: report.error } : {}),
+        // The planner is told of every ending it did not cause.
+        noticeAt: report.quiet || report.origin === "planner" ? null : this.now(),
         ...report.extra,
       },
     });
+  }
+
+  /**
+   * Records a worker's report and holds the intent while the smoke check
+   * runs on its patch. The intent then becomes unmerged and done, or goes
+   * back to running when the check fails.
+   */
+  markMerging(intentId: number, report: { summary: string; output?: string; origin: string; extra?: Record<string, unknown> }): BoardNode {
+    const intent = this.requireNode(intentId, undefined, "intent");
+    if (intent.status !== "running") throw new BoardError(`intent #${intentId} is ${intent.status}, not running`);
+    return this.updateNode(intentId, {
+      status: "merging",
+      data: {
+        report: report.summary.trim(),
+        ...(report.output ? { output: report.output } : {}),
+        mergingAt: this.now(),
+        finishedBy: report.origin,
+        ...report.extra,
+      },
+    });
+  }
+
+  /** Gives a merging intent back to its worker, whose patch failed the smoke check. */
+  reopenIntent(intentId: number, data: Record<string, unknown> = {}): BoardNode {
+    const intent = this.requireNode(intentId, undefined, "intent");
+    if (intent.status !== "merging") throw new BoardError(`intent #${intentId} is ${intent.status}, not merging`);
+    return this.updateNode(intentId, { status: "running", data: { retries: 0, backgroundRetries: 0, mergingAt: null, ...data } });
   }
 
   /** Moves an unmerged intent to done once its patch is in the checkout. */
   markIntegrated(intentId: number, extra: Record<string, unknown> = {}): BoardNode {
     const intent = this.requireNode(intentId, undefined, "intent");
     if (intent.status !== "unmerged") throw new BoardError(`intent #${intentId} is ${intent.status}, not unmerged`);
-    return this.updateNode(intentId, { status: "done", data: { integrated: true, integrationError: null, ...extra } });
+    return this.updateNode(intentId, { status: "done", data: { integrated: true, integratedAt: this.now(), integrationError: null, ...extra } });
+  }
+
+  /** Intents and reviews whose outcome the planner has not been told yet, oldest first. */
+  pendingNotices(runId: string): BoardNode[] {
+    return [...this.listNodes(runId, "intent"), ...this.listNodes(runId, "review")]
+      .filter((n) => typeof n.data.noticeAt === "number")
+      .sort((a, b) => Number(a.data.noticeAt) - Number(b.data.noticeAt) || a.id - b.id);
+  }
+
+  measure(runId: string): RunMeasure {
+    const run = this.requireRun(runId);
+    const intents = this.listNodes(runId, "intent").filter((i) => typeof i.data.startedAt === "number");
+    const reviews = this.listNodes(runId, "review").filter((r) => r.threadId);
+    const tokens = (nodes: BoardNode[]) => nodes.reduce((sum, n) => sum + Number((n.data.usage as Usage | undefined)?.total ?? 0), 0);
+    const times = intents.map(intentTimes);
+    const pick = (key: keyof IntentTimes) => median(times.map((t) => t[key]).filter((v): v is number => v !== null));
+    return {
+      plannerTurns: run.stats.plannerTurns ?? 0,
+      plannerNotices: run.stats.plannerNotices ?? 0,
+      plannerTokens: run.stats.plannerTokens?.total ?? null,
+      workerTokens: tokens(intents),
+      reviewerTokens: tokens(reviews),
+      measured: [...intents, ...reviews].filter((n) => n.data.usage).length,
+      started: intents.length + reviews.length,
+      medianQueued: pick("queued"),
+      medianWorked: pick("worked"),
+      medianMerge: pick("merge"),
+      gateFailures: intents.reduce((sum, i) => sum + Number(i.data.gateFailures ?? 0), 0),
+      syncs: intents.reduce((sum, i) => sum + Number(i.data.syncs ?? 0), 0),
+    };
+  }
+
+  /** Adds to a run's counters, or replaces its recorded planner usage. */
+  bumpStats(
+    runId: string,
+    patch: { plannerTurns?: number; plannerNotices?: number; plannerTokens?: Usage | null; checkoutSmoke?: RunStats["checkoutSmoke"] },
+  ): Run {
+    const stats = this.requireRun(runId).stats;
+    return this.updateRun(runId, {
+      stats: {
+        ...stats,
+        ...(patch.plannerTurns ? { plannerTurns: (stats.plannerTurns ?? 0) + patch.plannerTurns } : {}),
+        ...(patch.plannerNotices ? { plannerNotices: (stats.plannerNotices ?? 0) + patch.plannerNotices } : {}),
+        ...(patch.plannerTokens ? { plannerTokens: patch.plannerTokens } : {}),
+        ...(patch.checkoutSmoke ? { checkoutSmoke: patch.checkoutSmoke } : {}),
+      },
+    });
   }
 
   // ------------------------------------------------------------ facts, hints, questions
@@ -1136,6 +1371,7 @@ export class Board {
           source: fact.source,
           negative: Boolean(fact.negative),
           intentId,
+          paths: factPaths(fact.paths),
         },
         origin,
         parents: [
@@ -1147,6 +1383,58 @@ export class Board {
       results.push({ id: node.id, merged: false });
     }
     return results;
+  }
+
+  /**
+   * A run's active facts, the most useful to `intent` first. A fact ranks by
+   * the paths it names against the intent's write scope, then by whether it
+   * came from an intent this one depends on, continues, or resolves, then by
+   * rare words it has in common with the intent, then by age.
+   */
+  relevantFacts(runId: string, intent: BoardNode, limit: number): BoardNode[] {
+    const facts = this.listNodes(runId, "fact", { statuses: ["active"] });
+    if (!facts.length) return [];
+    const writes = (intent.data.writes as string[] | undefined) ?? [];
+    const names = writes
+      .flatMap((w) => [w, w.split("/").pop() ?? ""])
+      .map((w) => w.toLowerCase())
+      .filter((w) => w.length >= 5 && /[./]/.test(w));
+    const direct = [
+      ...((intent.data.dependsOn as number[] | undefined) ?? []),
+      ...((intent.data.continues as number[] | undefined) ?? []),
+      ...((intent.data.resolves as number[] | undefined) ?? []),
+    ];
+    const lineage = new Set([...direct, ...direct.flatMap((d) => [...this.ancestors(d)])]);
+    const cited = new Set(this.parents(intent.id).map((e) => e.from));
+    const intents = new Map(this.listNodes(runId, "intent").map((i) => [i.id, i]));
+    const wanted = new Set(terms(`${intent.summary} ${intent.detail ?? ""}`));
+    const factTerms = facts.map((f) => new Set(terms(`${f.summary} ${f.detail ?? ""}`)));
+    const seenIn = new Map<string, number>();
+    for (const set of factTerms) for (const t of set) if (wanted.has(t)) seenIn.set(t, (seenIn.get(t) ?? 0) + 1);
+    const scored = facts.map((fact, i) => {
+      let score = 0;
+      if (cited.has(fact.id)) score += 200;
+      const source = intents.get(Number(fact.data.intentId));
+      const named = (fact.data.paths as string[] | undefined) ?? [];
+      const text = `${fact.summary} ${fact.detail ?? ""}`.toLowerCase();
+      if (writes.length && named.length && overlaps(named, writes)) score += 100;
+      else if (names.some((n) => text.includes(n))) score += 80;
+      else if (source && writes.length) {
+        const touched = (source.data.files as string[] | undefined) ?? (source.data.writes as string[] | undefined) ?? [];
+        if (touched.length && overlaps(touched, writes)) score += 50;
+      }
+      if (source && lineage.has(source.id)) score += 70;
+      let words = 0;
+      for (const t of factTerms[i]!) {
+        if (wanted.has(t)) words += Math.log(1 + facts.length / (seenIn.get(t) ?? 1));
+      }
+      score += Math.min(40, 6 * words);
+      return { fact, score };
+    });
+    return scored
+      .sort((a, b) => b.score - a.score || b.fact.id - a.fact.id)
+      .slice(0, limit)
+      .map((x) => x.fact);
   }
 
   /** The hint in the run that says the same as `text`, if any. */
@@ -1268,13 +1556,81 @@ export class Board {
 
   // ------------------------------------------------------------ reviews and planner fixes
 
+  /** A reviewer that is still at work, if any. A review can have several. */
   liveReview(runId: string): BoardNode | null {
     return this.listNodes(runId, "review", { statuses: ["running"], order: "desc", limit: 1 })[0] ?? null;
   }
 
-  /** The newest review that returned a verdict. */
-  lastVerdict(runId: string): BoardNode | null {
-    return this.listNodes(runId, "review", { statuses: ["complete", "revise"], order: "desc", limit: 1 })[0] ?? null;
+  liveReviews(runId: string): BoardNode[] {
+    return this.listNodes(runId, "review", { statuses: ["running"] });
+  }
+
+  /**
+   * The parts of the review that `review` belongs to, in goal order. A
+   * review splits its goals among parts, one reviewer each.
+   */
+  reviewParts(review: BoardNode): BoardNode[] {
+    const group = reviewGroup(review);
+    return this.listNodes(review.runId, "review").filter((r) => reviewGroup(r) === group);
+  }
+
+  /** The goals a review part checks, in check order. */
+  reviewGoals(review: BoardNode): BoardNode[] {
+    const goals = this.listNodes(review.runId, "goal");
+    const ids = review.data.goalIds as number[] | undefined;
+    return ids ? goals.filter((g) => ids.includes(g.id)) : goals;
+  }
+
+  /** The newest review whose every part has ended, with its combined result. */
+  lastReview(runId: string, before?: number): ReviewOutcome | null {
+    const all = this.listNodes(runId, "review");
+    const groups = [...new Set(all.map(reviewGroup))].sort((x, y) => y - x);
+    for (const group of groups) {
+      if (before !== undefined && group >= before) continue;
+      const parts = all.filter((r) => reviewGroup(r) === group);
+      if (parts.some((p) => p.status === "running")) continue;
+      return this.outcomeOf(parts);
+    }
+    return null;
+  }
+
+  /** The newest review that returned a verdict from every part. */
+  lastVerdict(runId: string, before?: number): ReviewOutcome | null {
+    let at = before;
+    for (;;) {
+      const outcome = this.lastReview(runId, at);
+      if (!outcome || outcome.status !== "failed") return outcome;
+      at = outcome.group;
+    }
+  }
+
+  /** Combines a review's parts: complete only when every part is complete, failed when a part gave no verdict. */
+  outcomeOf(parts: BoardNode[]): ReviewOutcome {
+    const first = parts[0]!;
+    const checks = new Map<number, ReviewCheck>();
+    for (const part of parts) {
+      const goals = this.reviewGoals(part);
+      ((part.data.checks as ReviewCheck[] | undefined) ?? []).forEach((check, i) => {
+        const goal = goals[i];
+        if (goal) checks.set(goal.id, check);
+      });
+    }
+    const status = parts.some((p) => p.status === "running")
+      ? "running"
+      : parts.some((p) => p.status === "failed")
+        ? "failed"
+        : parts.some((p) => p.status === "revise")
+          ? "revise"
+          : "complete";
+    return {
+      group: reviewGroup(first),
+      lastId: Math.max(...parts.map((p) => p.id)),
+      cycle: Number(first.data.cycle ?? 1),
+      status,
+      parts,
+      checks,
+      checkIn: [...new Set(parts.flatMap((p) => (p.data.checkIn as number[] | undefined) ?? []))],
+    };
   }
 
   reviewForThread(threadId: string): BoardNode | null {
@@ -1287,53 +1643,74 @@ export class Board {
   /**
    * Opens a review of the current cycle. Needs goals, no worker running or
    * waiting, and no unmerged patch. Queued intents are skipped, as in Altex.
+   * The goals are split in order among at most `parts` reviewers.
    */
-  startReview(runId: string, note: string | null, origin: string): { review: BoardNode; skipped: number[] } {
+  startReview(runId: string, note: string | null, origin: string, parts = 1): { reviews: BoardNode[]; skipped: number[] } {
     const run = this.requireRun(runId);
     if (run.status !== "running") throw new BoardError(`run ${runId} is ${run.status}`);
-    if (!this.countNodes(runId, "goal")) throw new BoardError(`the run has no goals to review`);
+    const goals = this.listNodes(runId, "goal");
+    if (!goals.length) throw new BoardError(`the run has no goals to review`);
     if (this.liveReview(runId)) throw new BoardError(`a review is already in progress`);
-    const busy = this.listNodes(runId, "intent", { statuses: ["running", "waiting"] });
+    const busy = this.listNodes(runId, "intent", { statuses: ["running", "waiting", "merging"] });
     if (busy.length) {
-      throw new BoardError(`intents ${busy.map((i) => `#${i.id}`).join(", ")} are still running or waiting. Review the whole result once they finish, or stop them.`);
+      throw new BoardError(`intents ${busy.map((i) => `#${i.id}`).join(", ")} are still running, waiting, or merging. Review the whole result once they finish, or stop them.`);
     }
     const unmerged = this.listNodes(runId, "intent", { statuses: ["unmerged"] });
     if (unmerged.length) {
       throw new BoardError(`intents ${unmerged.map((i) => `#${i.id}`).join(", ")} finished but their patches are not in the checkout. Integrate, resolve, or stop them first.`);
     }
+    const count = Math.max(1, Math.min(Math.floor(parts), goals.length));
     const skipped: number[] = [];
-    for (const intent of this.listNodes(runId, "intent", { statuses: ["queued"] })) {
-      this.updateNode(intent.id, { status: "skipped", data: { error: "skipped when the review started" } });
-      skipped.push(intent.id);
-    }
-    const review = this.addNode({
-      runId,
-      kind: "review",
-      status: "running",
-      summary: `Review of cycle ${run.cycle}`,
-      detail: note?.trim() || null,
-      data: { cycle: run.cycle, attempts: 0 },
-      origin,
+    const reviews: BoardNode[] = [];
+    const tx = this.db.transaction(() => {
+      for (const intent of this.listNodes(runId, "intent", { statuses: ["queued"] })) {
+        this.updateNode(intent.id, { status: "skipped", data: { error: "skipped when the review started" } });
+        skipped.push(intent.id);
+      }
+      let from = 0;
+      for (let part = 0; part < count; part += 1) {
+        // Earlier parts take the remainder, so sizes differ by at most one.
+        const size = Math.floor(goals.length / count) + (part < goals.length % count ? 1 : 0);
+        const slice = goals.slice(from, from + size);
+        from += size;
+        const node = this.addNode({
+          runId,
+          kind: "review",
+          status: "running",
+          summary: count > 1 ? `Review of cycle ${run.cycle}, part ${part + 1} of ${count}` : `Review of cycle ${run.cycle}`,
+          detail: note?.trim() || null,
+          data: { cycle: run.cycle, attempts: 0, goalIds: slice.map((g) => g.id), part: part + 1, parts: count },
+          origin,
+        });
+        reviews.push(this.updateNode(node.id, { data: { group: reviews[0]?.id ?? node.id } }));
+      }
     });
-    return { review, skipped };
+    tx();
+    return { reviews, skipped };
   }
 
   /**
-   * Records a reviewer's verdict with Altex's rules: one check per goal in
-   * goal order, complete only when every check passes, a behavior check
-   * passes only on a command that exited 0, and sources are finished intents
-   * of the current cycle. Each passing check becomes an observed fact that
-   * proves its goal. A revise verdict reopens the goals that did not pass and
-   * starts the next cycle. `checkIn` lists goals that failed this review and
-   * the one before it, which the planner must take to the user.
+   * Records a reviewer's verdict with Altex's rules: one check per goal of
+   * its part in goal order, complete only when every check passes, a
+   * behavior check passes only on a command that exited 0, and sources are
+   * finished intents of the current cycle. Each passing check becomes an
+   * observed fact that proves its goal. A check that does not pass reopens
+   * its goal. The next cycle starts when the last part ends and any part
+   * said revise. `checkIn` lists goals that failed this review and the one
+   * before it, which the planner must take to the user. `outcome` is the
+   * whole review so far; its status is running while a part is at work.
    */
-  submitReview(reviewId: number, spec: ReviewSpec, origin: string): { review: BoardNode; reopened: number[]; proved: number[]; checkIn: number[] } {
+  submitReview(
+    reviewId: number,
+    spec: ReviewSpec,
+    origin: string,
+  ): { review: BoardNode; reopened: number[]; proved: number[]; checkIn: number[]; outcome: ReviewOutcome } {
     const review = this.requireNode(reviewId, undefined, "review");
     if (review.status !== "running") throw new BoardError(`review #${reviewId} already ended as ${review.status}`);
     const run = this.requireRun(review.runId);
-    const goals = this.listNodes(run.id, "goal");
+    const goals = this.reviewGoals(review);
     if (spec.checks.length !== goals.length) {
-      throw new BoardError(`return exactly ${goals.length} checks, one per goal in this order: ${goals.map((g) => `#${g.id}`).join(", ")}`);
+      throw new BoardError(`return exactly ${goals.length} check${goals.length === 1 ? "" : "s"}, one per goal in this order: ${goals.map((g) => `#${g.id}`).join(", ")}`);
     }
     if (!spec.feedback.trim()) throw new BoardError(`give feedback the planner can act on`);
     spec.checks.forEach((check, i) => {
@@ -1354,8 +1731,7 @@ export class Board {
     if (spec.status === "complete" && spec.checks.some((c) => c.verdict !== "pass")) {
       throw new BoardError(`a complete review needs every check to pass; one fail or unknown means revise`);
     }
-    const previous = this.lastVerdict(run.id);
-    const previousChecks = (previous?.data.checks as ReviewCheck[] | undefined) ?? [];
+    const previous = this.lastVerdict(run.id, reviewGroup(review));
     const reopened: number[] = [];
     const proved: number[] = [];
     const checkIn: number[] = [];
@@ -1387,25 +1763,47 @@ export class Board {
         } else {
           if (goal.status === "met") this.reopenGoal(run.id, goal.id, `review #${reviewId}: ${check.verdict}`, origin);
           reopened.push(goal.id);
-          const before = previousChecks[i];
-          if (previous && before && before.verdict !== "pass") checkIn.push(goal.id);
+          const before = previous?.checks.get(goal.id);
+          if (before && before.verdict !== "pass") checkIn.push(goal.id);
         }
       });
+      const parts = Number(review.data.parts ?? 1);
       this.updateNode(reviewId, {
         status: spec.status,
-        summary: oneLine(`Cycle ${run.cycle} review: ${spec.status}. ${spec.feedback}`, 400),
-        data: { checks: spec.checks, feedback: spec.feedback.trim(), checkIn, finishedAt: this.now() },
+        summary: oneLine(
+          `Cycle ${run.cycle} review${parts > 1 ? `, part ${Number(review.data.part)} of ${parts}` : ""}: ${spec.status}. ${spec.feedback}`,
+          400,
+        ),
+        data: { checks: spec.checks, feedback: spec.feedback.trim(), checkIn, finishedAt: this.now(), noticeAt: this.now() },
       });
-      if (spec.status === "revise") this.updateRun(run.id, { cycle: run.cycle + 1 });
+      this.closeReview(reviewId);
     });
     tx();
-    return { review: this.requireNode(reviewId), reopened, proved, checkIn };
+    const done = this.requireNode(reviewId);
+    return { review: done, reopened, proved, checkIn, outcome: this.outcomeOf(this.reviewParts(done)) };
   }
 
-  failReview(reviewId: number, error: string): BoardNode {
+  /** Starts the next cycle once, when the last part of a review ends and any part said revise. */
+  private closeReview(reviewId: number): void {
+    const review = this.requireNode(reviewId, undefined, "review");
+    const parts = this.reviewParts(review);
+    if (parts.some((p) => p.status === "running")) return;
+    if (!parts.some((p) => p.status === "revise")) return;
+    const run = this.requireRun(review.runId);
+    const cycle = Number(review.data.cycle ?? run.cycle);
+    if (run.cycle === cycle) this.updateRun(run.id, { cycle: cycle + 1 });
+  }
+
+  /** Ends a review part without a verdict. `quiet` is for an ending the planner already knows. */
+  failReview(reviewId: number, error: string, quiet = false): BoardNode {
     const review = this.requireNode(reviewId, undefined, "review");
     if (review.status !== "running") return review;
-    return this.updateNode(reviewId, { status: "failed", data: { error, finishedAt: this.now() } });
+    const failed = this.updateNode(reviewId, {
+      status: "failed",
+      data: { error, finishedAt: this.now(), noticeAt: quiet ? null : this.now() },
+    });
+    this.closeReview(reviewId);
+    return failed;
   }
 
   addFix(runId: string, text: string, files: string[], origin: string): BoardNode {
@@ -1431,18 +1829,20 @@ export class Board {
     if (open.length) return `goals ${open.map((g) => `#${g.id}`).join(", ")} are still open. Prove them, or finish as blocked.`;
     const unmerged = this.listNodes(runId, "intent", { statuses: ["unmerged"] });
     if (unmerged.length) return `intents ${unmerged.map((i) => `#${i.id}`).join(", ")} are not integrated`;
+    const merging = this.listNodes(runId, "intent", { statuses: ["merging"] });
+    if (merging.length) return `intents ${merging.map((i) => `#${i.id}`).join(", ")} are in the merge queue`;
     if (this.liveReview(runId)) return "a review is in progress";
     if (!run.settings.review) return null;
-    const last = this.lastVerdict(runId);
+    const last = this.lastReview(runId);
     if (!last || last.status !== "complete") return "the run needs a complete review first: call blackboard_request_review";
     const later = (this.db
       .prepare(
         `SELECT id, kind, origin FROM nodes WHERE run_id = ? AND id > ? AND (kind IN ('intent','fix','goal','constraint') OR (kind = 'hint' AND origin = 'user'))
          ORDER BY id LIMIT 5`,
       )
-      .all(runId, last.id) as Row[]);
+      .all(runId, last.lastId) as Row[]);
     if (later.length) {
-      return `${later.map((r) => `${String(r.kind)} #${String(r.id)}`).join(", ")} came after the last complete review (#${last.id}), so a new review must cover them`;
+      return `${later.map((r) => `${String(r.kind)} #${String(r.id)}`).join(", ")} came after the last complete review (#${last.lastId}), so a new review must cover them`;
     }
     return null;
   }
