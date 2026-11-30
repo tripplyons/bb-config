@@ -46,9 +46,9 @@ smoke check, the worker and reviewer models, and the baseline commit.
 the calling thread, because bb attaches tools only when a provider session
 starts.
 
-The planner records goals and constraints, then dispatches intents: as many
-per call as the run has worker slots, and at least four. The plugin turns each intent into a worker thread when its
-dependencies are done and a slot is free. When workers finish, the plugin
+The planner records goals and constraints, then queues intents. The plugin
+starts a worker thread for each intent when its dependencies are done and a
+slot is free. When workers finish, the plugin
 tells the planner in one message per batch. The planner can steer a running
 worker, stop it, answer its
 questions, keep a todo list for serial chains, make and record small fixes,
@@ -174,7 +174,7 @@ checkout, and the reviewers from becoming the limit as that number grows.
 A planner, worker, or reviewer thread shows a Board tab in its side panel. The
 tab reads the run that the thread belongs to and shows:
 
-- the run's status, cycle, intent budget, workspace mode, and baseline
+- the run's status, cycle, intent count, workspace mode, and baseline
 - each goal, with the reason the planner gave when it proved it
 - open questions, marked as for you or for the planner. You answer yours in
   the planner thread.
@@ -194,8 +194,6 @@ review. The tab is read-only. To change a run, talk to its planner thread.
 Finished worker and reviewer threads are archived automatically once their
 turn ends (and `blackboard_cleanup` archives any that remain). The planner
 lists, adopts, or retires lessons with `blackboard_lessons`, only when you ask.
-To change a run's intent budget, tell the planner, for example "raise the
-budget by 20". It calls `blackboard_set_budget`, and only on your word.
 
 The tab reads the board through the plugin's `board` RPC method. Each board
 write invalidates that read, so the tab updates while the run works.
@@ -216,11 +214,8 @@ write invalidates that read, so the tab updates while the run works.
   instructions, with at most 8 lessons and 1800 characters per thread.
 - Workers report missing skills and tools to a backlog that counts them across
   runs.
-- A run has an intent budget and an optional deadline. After the deadline, the
-  board refuses new intents. To change the budget of a run, tell its planner
-  in chat, or run `bb blackboard budget <run> 50` for a new total or
-  `bb blackboard budget <run> +20` to add intents. A budget is at most 200
-  intents and not less than the number already used.
+- Intents queue until a worker slot is free and their dependencies finish.
+  An optional deadline stops the planner from queuing new intents after it passes.
 
 ## Ideas taken from pi-intercom
 

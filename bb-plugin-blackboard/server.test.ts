@@ -306,9 +306,9 @@ describe("blackboard in a shared checkout", () => {
     expect(isError(await t.call("blackboard_record_fact", { facts: [observed("late")] }, worker))).toBe(true);
   });
 
-  it("refuses duplicates, the budget, overlapping writes, and extra check intents", async () => {
+  it("refuses duplicates, overlapping writes, and extra check intents", async () => {
     const t = await setup();
-    const planner = await startRun(t, { maxIntents: 5 });
+    const planner = await startRun(t);
     await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
     await t.call("blackboard_dispatch", { intents: [{ key: "a", summary: "Profile the build", writes: ["src/build"] }] }, planner);
     expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "profile the build" }] }, planner))).toBe(true);
@@ -322,69 +322,6 @@ describe("blackboard in a shared checkout", () => {
     // The default mode allows one check intent per cycle; the title counts.
     expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Verify the profile numbers" }] }, planner))).toBe(false);
     expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Audit the cache keys" }] }, planner))).toBe(true);
-    await t.call("blackboard_dispatch", { intents: [{ summary: "Fourth" }] }, planner);
-    await t.call("blackboard_dispatch", { intents: [{ summary: "Fifth" }] }, planner);
-    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Sixth" }] }, planner))).toBe(true);
-  });
-
-  it("lets the user change a run's intent budget with bb blackboard budget", async () => {
-    const t = await setup();
-    const planner = await startRun(t, { goals: ["Goal"], maxIntents: 2 });
-    await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
-    const refused = await t.call("blackboard_dispatch", { intents: [{ summary: "Third" }] }, planner);
-    expect(isError(refused)).toBe(true);
-    expect(text(refused)).toContain("call blackboard_set_budget with fromUser: true. The user can also run `bb blackboard budget r1 +10`.");
-    const cli = (...args: string[]) => t.harness.behavior.runCli(["budget", ...args], {});
-    // The budget cannot go below what is used, and it has an upper limit.
-    for (const bad of ["1", "201", "+199", "many", "2.5", "-3"]) expect((await cli("r1", bad)).exitCode, bad).not.toBe(0);
-    const before = t.sends.filter((s) => s.threadId === planner).length;
-    expect((await cli("r1", "4")).stdout.trim()).toBe("Budget of r1: 2 -> 4 intents (2 used, 2 left); the planner was told.");
-    const told = () => t.sends.filter((s) => s.threadId === planner).map((s) => s.input[0]!.text);
-    expect(told()).toHaveLength(before + 1);
-    expect(told().at(-1)).toBe("[Blackboard] The user changed the intent budget from 2 to 4. 2 are used, so 2 are left.");
-    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("2 of 4 intents used");
-    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Third" }] }, planner))).toBe(false);
-    expect((await cli("r1", "4")).stdout.trim()).toBe("The budget of r1 is already 4 intents.");
-    expect(told()).toHaveLength(before + 1);
-    // A leading plus adds to the budget.
-    expect((await cli("r1", "+3")).stdout.trim()).toBe("Budget of r1: 4 -> 7 intents (3 used, 4 left); the planner was told.");
-    expect((await cli("r9", "+3")).exitCode).not.toBe(0);
-  });
-
-  it("lets the planner change the budget only on the user's word", async () => {
-    const t = await setup();
-    const planner = await startRun(t, { goals: ["Goal"], maxIntents: 2, parallel: 2 });
-    await t.call("blackboard_dispatch", { intents: [{ summary: "First" }, { summary: "Second" }] }, planner);
-    const set = (params: Record<string, unknown>, threadId = planner) => t.call("blackboard_set_budget", params, threadId);
-    const own = await set({ add: 5 });
-    expect(isError(own)).toBe(true);
-    expect(text(own)).toContain("only the user can change the budget");
-    expect(isError(await set({ fromUser: true }))).toBe(true);
-    expect(isError(await set({ add: 1, maxIntents: 9, fromUser: true }))).toBe(true);
-    expect(isError(await set({ maxIntents: 1, fromUser: true }))).toBe(true);
-    expect(isError(await set({ add: 199, fromUser: true }))).toBe(true);
-    // A worker cannot change it.
-    expect(isError(await set({ add: 5, fromUser: true }, "thr_2"))).toBe(true);
-    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("2 of 2 intents used");
-    expect(text(await set({ add: 3, fromUser: true }))).toBe("Budget changed from 2 to 5 intents: 2 used, 3 left.");
-    expect(text(await set({ maxIntents: 5, fromUser: true }))).toBe("The budget is already 5 intents: 2 used, 3 left.");
-    expect(text(await set({ maxIntents: 6, fromUser: true }))).toBe("Budget changed from 5 to 6 intents: 2 used, 4 left.");
-    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Third" }] }, planner))).toBe(false);
-    // A run that ended for lack of budget takes a new budget, and new work reopens it.
-    const finish = async (thread: string, summary: string) => {
-      await t.call("blackboard_begin", {}, thread);
-      await t.call("blackboard_record_fact", { facts: [observed(`${summary} was measured`)] }, thread);
-      const result = await t.call("blackboard_finish_intent", { status: "done", summary }, thread);
-      expect(isError(result), text(result)).toBe(false);
-    };
-    await finish("thr_2", "first done");
-    await finish("thr_3", "second done");
-    await finish("thr_4", "third done");
-    const ended = await t.call("blackboard_finish_run", { status: "blocked", summary: "out of budget" }, planner);
-    expect(isError(ended), text(ended)).toBe(false);
-    expect(text(await set({ add: 2, fromUser: true }))).toBe("Budget changed from 6 to 8 intents: 3 used, 5 left. The run is finished; dispatching an intent reopens it.");
-    expect(isError(await t.call("blackboard_dispatch", { intents: [{ summary: "Fourth" }] }, planner))).toBe(false);
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/\[running\]/);
   });
 
   it("requires a complete review before completion when the run asks for one", async () => {
@@ -1652,7 +1589,7 @@ describe("blackboard at scale", () => {
     expect(isError(await t.call("blackboard_submit_review", { status: "revise", feedback: "C is missing.", checks: [fail] }, "thr_4"))).toBe(false);
     // Nothing is decided, and the planner is not woken, while a part is still at work.
     expect(toPlanner(t, planner)).toHaveLength(before);
-    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Budget: cycle 1;/);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toMatch(/Run details: cycle 1;/);
     expect(isError(await t.call("blackboard_finish_run", { status: "complete", summary: "done" }, planner))).toBe(true);
     expect(isError(await t.call("blackboard_submit_review", { status: "complete", feedback: "D holds.", checks: [pass] }, "thr_5"))).toBe(false);
 
@@ -1662,7 +1599,7 @@ describe("blackboard at scale", () => {
     expect(messages[0]).toMatch(new RegExp(`Goals that did not pass: #${c}\\.`));
     expect(messages[0]).toMatch(/Part 2 \(#\d+, revise\): C is missing\./);
     const after = text(await t.call("blackboard_overview", {}, planner));
-    expect(after).toMatch(/Budget: cycle 2;/);
+    expect(after).toMatch(/Run details: cycle 2;/);
     expect(after).toMatch(new RegExp(`#${a} \\[met\\] A works`));
     expect(after).toMatch(new RegExp(`#${c} \\[open\\] C works`));
     expect(after).toMatch(new RegExp(`#${d} \\[met\\] D works`));
@@ -1757,23 +1694,23 @@ describe("blackboard at scale", () => {
     expect(found).not.toMatch(/Unrelated finding/);
   });
 
-  it("scales the intents of one dispatch call with the worker slots", async () => {
-    const names = ["Profile the bundler", "Trim the polyfills", "Cache the type check", "Split the vendor chunk", "Inline the icons", "Drop the source maps", "Shard the tests", "Lazy load the editor"];
-    const wide = await setup();
-    const planner = await startRun(wide, { goals: ["Goal"], parallel: 8 });
-    expect((await wide.configure(planner)).instructions).toContain("at most 8 intents per call");
-    const eight = await wide.call("blackboard_dispatch", { intents: names.map((summary) => ({ summary })) }, planner);
-    expect(isError(eight), text(eight)).toBe(false);
-    expect(wide.spawns).toHaveLength(9);
+  it("queues more than 200 intents in one call and starts only as many workers as there are slots", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { goals: ["Goal"], parallel: 2, checks: "thorough" });
+    const intents = Array.from({ length: 201 }, (_, i) => ({ summary: `Task ${i + 1}`, check: i < 2 }));
+    const dispatched = await t.call("blackboard_dispatch", { intents }, planner);
+    expect(isError(dispatched), text(dispatched)).toBe(false);
+    expect(text(dispatched)).toContain("more intents queued");
+    expect(t.spawns).toHaveLength(3);
 
-    // A narrow run keeps the limit of four.
-    const narrow = await setup();
-    const second = await startRun(narrow, { goals: ["Goal"], parallel: 2 });
-    expect((await narrow.configure(second)).instructions).toContain("at most 4 intents per call");
-    const five = await narrow.call("blackboard_dispatch", { intents: names.slice(0, 5).map((summary) => ({ summary })) }, second);
-    expect(isError(five)).toBe(true);
-    expect(text(five)).toMatch(/at most 4 intents per call in this run/);
-    expect(isError(await narrow.call("blackboard_dispatch", { intents: names.slice(0, 4).map((summary) => ({ summary })) }, second))).toBe(false);
+    const more = await t.call("blackboard_dispatch", { intents: [{ summary: "Follow-up task" }] }, planner);
+    expect(isError(more), text(more)).toBe(false);
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("202 intents");
+    expect(t.spawns).toHaveLength(3);
+
+    await finish(t, "thr_2", "first task done");
+    expect(t.spawns).toHaveLength(4);
+    expect(t.spawns.at(-1)!.prompt).toContain("Task 3");
   });
 
   it("ends an intent whose worker shows no activity, frees its slot, and tells the planner", async () => {
@@ -1927,9 +1864,9 @@ describe("blackboard at scale", () => {
     const rows = JSON.parse((await t.harness.behavior.runCli(["stats", "--json"], {})).stdout) as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ run: "r1", status: "running", parallel: 2, intents: 2, done: 1, reviews: 0, stalls: 0, backoffs: 0, gateChecks: 0, contended: [] });
-    // A queued intent counts, as it does in the budget line.
+    // Queued intents also count.
     await t.call("blackboard_dispatch", { intents: [{ summary: "Compare the runs", dependsOn: [intentId(text(await t.call("blackboard_overview", {}, planner)), "Chart the timings")] }] }, planner);
-    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("3 of ");
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("3 intents");
     expect(JSON.parse((await t.harness.behavior.runCli(["stats", "--json"], {})).stdout)[0]).toMatchObject({ intents: 3, done: 1 });
     expect(typeof rows[0]!.wallMs).toBe("number");
   });

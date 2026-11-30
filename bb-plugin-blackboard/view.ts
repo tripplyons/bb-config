@@ -50,7 +50,6 @@ export function registerView(rt: Runtime): void {
         finishedAt: run.finishedAt,
         settings: {
           parallel: run.settings.parallel,
-          maxIntents: run.settings.maxIntents,
           workspace: run.settings.workspace,
           checks: run.settings.checks,
           review: run.settings.review,

@@ -1,6 +1,6 @@
 // The `bb blackboard` CLI.
 
-import { BoardError, COUNTED_INTENT, FINISHED_RUN, type LessonStatus, LIVE_INTENT, MAX_BUDGET, oneLine, reviewGroup, type Run } from "./board.js";
+import { BoardError, COUNTED_INTENT, FINISHED_RUN, type LessonStatus, LIVE_INTENT, oneLine, reviewGroup, type Run } from "./board.js";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import * as git from "./git.js";
 import { span, table, tokenCount } from "./format.js";
@@ -11,11 +11,6 @@ import type { Runtime } from "./runtime.js";
 
 function out(stdout: string) {
   return { exitCode: 0, stdout: stdout.endsWith("\n") ? stdout : `${stdout}\n` };
-}
-
-function budgetChange(changed: { before: number; total: number; used: number }): string {
-  const left = changed.total - changed.used;
-  return `The user changed the intent budget from ${changed.before} to ${changed.total}. ${changed.used} ${changed.used === 1 ? "is" : "are"} used, so ${left} ${left === 1 ? "is" : "are"} left.`;
 }
 
 function wrap<T>(fn: () => Promise<T> | T): Promise<T> {
@@ -63,7 +58,6 @@ export function registerCli(rt: Runtime): void {
             parallel: { type: "integer", min: 1, max: MAX_PARALLEL, description: `Most workers at once (1-${MAX_PARALLEL})` },
             reviewers: { type: "integer", min: 1, max: 10, description: "Most reviewers per review (1-10)" },
             "no-merge-gate": { type: "boolean", description: "Apply patches without the smoke check in the worker's worktree first" },
-            "max-intents": { type: "integer", min: 1, max: MAX_BUDGET, description: `Intent budget (1-${MAX_BUDGET})` },
             deadline: { type: "duration", defaultUnit: "m", description: "Time until wrap-up, such as 90m or 2h" },
             "worker-provider": { type: "string", description: "Provider id for workers" },
             "worker-model": { type: "string", description: "Model id for workers" },
@@ -101,7 +95,6 @@ export function registerCli(rt: Runtime): void {
                 reviewers: o.reviewers,
                 mergeGate: o["no-merge-gate"] ? false : undefined,
                 parallel: o.parallel,
-                maxIntents: o["max-intents"],
                 deadlineMinutes: o.deadline ? Math.max(1, Math.round(o.deadline / 60_000)) : undefined,
                 workers: worker ? [worker] : undefined,
                 reviewer: target(o["reviewer-provider"], o["reviewer-model"], o["reviewer-reasoning"]),
@@ -157,7 +150,6 @@ export function registerCli(rt: Runtime): void {
                 title: run.title,
                 parallel: run.settings.parallel,
                 wallMs: (run.finishedAt ?? now) - run.createdAt,
-                // The same count as the budget line, so a queued intent shows here too.
                 intents: board.countNodes(run.id, "intent", COUNTED_INTENT),
                 done: intents.filter((i) => i.status === "done").length,
                 reviews: new Set(board.listNodes(run.id, "review").map(reviewGroup)).size,
@@ -257,24 +249,6 @@ export function registerCli(rt: Runtime): void {
               const node = board.addHint(run.id, input.positionals.text.join(" "), "user", null);
               await rt.notifyPlanner(run, `[Blackboard] The user added guidance #${node.id}: ${node.summary}`);
               return out(`Guidance #${node.id} added; the planner was told.`);
-            });
-          },
-        }),
-        budget: cliCommand({
-          summary: "Change a run's intent budget and tell the planner",
-          positionals: [
-            { name: "run", description: "Run id", required: true },
-            { name: "intents", description: `New total, such as 50, or a number to add, such as +20. At most ${MAX_BUDGET}, and not less than the number already used`, required: true },
-          ],
-          async run(input) {
-            return wrap(async () => {
-              const run = cliRun(input.positionals.run);
-              const asked = String(input.positionals.intents).trim();
-              if (!/^\+?\d+$/.test(asked)) throw new BoardError(`"${asked}" is not a budget. Pass a new total, such as 50, or a number to add, such as +20.`);
-              const changed = board.setBudget(run.id, asked.startsWith("+") ? { add: Number(asked.slice(1)) } : { total: Number(asked) });
-              if (changed.total === changed.before) return out(`The budget of ${run.id} is already ${changed.before} intents.`);
-              const told = await rt.notifyPlanner(changed.run, `[Blackboard] ${budgetChange(changed)}`);
-              return out(`Budget of ${run.id}: ${changed.before} -> ${changed.total} intents (${changed.used} used, ${changed.total - changed.used} left)${told ? "; the planner was told." : "; the planner could not be told."}`);
             });
           },
         }),

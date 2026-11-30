@@ -183,8 +183,7 @@ function target(t: Target | null): string {
 function RunDetails({ view }: { view: BoardView }) {
   const { run } = view;
   const s = run.settings;
-  // The same count as the server's budget (COUNTED_INTENT): a skipped intent never ran, so it is free.
-  const used = view.nodes.filter((n) => n.kind === "intent" && n.status !== "skipped").length;
+  const intentCount = view.nodes.filter((n) => n.kind === "intent").length;
   const workspace =
     s.workspace === "worktree"
       ? `Worktrees from ${run.baselineCommit?.slice(0, 7) ?? "the baseline"}`
@@ -196,7 +195,7 @@ function RunDetails({ view }: { view: BoardView }) {
     <InfoSection label="Run">
       <dl className="space-y-1 px-1.5 text-xs">
         <DetailRow label="Intents">
-          {used} of {s.maxIntents} used, {s.parallel} at once
+          {intentCount} total, up to {s.parallel} workers at once
         </DetailRow>
         <DetailRow label="Review">
           {s.review ? `Required, ${checks}` : `Not required, ${checks}`}

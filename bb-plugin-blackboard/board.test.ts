@@ -45,4 +45,15 @@ describe("board", () => {
     expect(updated.summary).toBe("done");
     expect(board.requireRun(created.id).summary).toBe("done");
   });
+
+  it("ignores the intent budget stored by older versions", () => {
+    const board = freshBoard();
+    const created = run(board, "proj_a");
+    const legacySettings = { ...created.settings, maxIntents: 1 };
+    board.updateRun(created.id, { settings: legacySettings, status: "blocked", summary: "Intent budget reached" });
+
+    const added = board.addIntents(created.id, [{ summary: "First task" }, { summary: "Second task" }], "planner");
+    expect(added).toHaveLength(2);
+    expect(board.requireRun(created.id).status).toBe("running");
+  });
 });

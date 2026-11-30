@@ -10,14 +10,12 @@ import {
   type Lesson,
   type ReviewCheck,
   type Run,
-  COUNTED_INTENT,
   LIVE_INTENT,
   reviewGroup,
   MESSAGE_LIMIT,
   URGENT_HINT_LIMIT,
   clip,
   describeTarget,
-  dispatchLimit,
   oneLine,
 } from "./board.js";
 import { costOf, span, tokenCount } from "./format.js";
@@ -112,11 +110,11 @@ function list(items: string[], empty: string): string {
   return items.length ? items.join("\n") : empty;
 }
 
-export function budgetLine(board: Board, run: Run, now: number): string {
-  const used = board.countNodes(run.id, "intent", COUNTED_INTENT);
+function runDetailsLine(board: Board, run: Run, now: number): string {
+  const intentCount = board.countNodes(run.id, "intent");
   const parts = [
     `cycle ${run.cycle}`,
-    `${used} of ${run.settings.maxIntents} intents used`,
+    `${intentCount} intent${intentCount === 1 ? "" : "s"}`,
     `up to ${run.settings.parallel} workers at once`,
     `check intents: ${run.settings.checks}`,
     run.settings.review ? "a reviewer must pass every goal" : "no review required",
@@ -249,7 +247,7 @@ export function renderOverview(
   const out: string[] = [];
   out.push(`Run ${run.id}: ${run.title} [${run.status}]`);
   out.push(`Planner: ${threadRef(run.plannerThreadId)}; started ${ago(run.createdAt, now)} ago`);
-  out.push(`Budget: ${budgetLine(board, run, now)}`);
+  out.push(`Run details: ${runDetailsLine(board, run, now)}`);
   out.push("");
   out.push(DATA_NOTICE);
   out.push("");
@@ -420,7 +418,7 @@ You are the planner of Blackboard run ${run.id}. You read the board, judge goals
 You are also the user's contact for this run. The user writes to you in this thread.
 
 ## Run
-${budgetLine(board, run, now)}
+${runDetailsLine(board, run, now)}
 Constraints (highest priority):
 ${list(constraintLines(board, run), "- none yet")}
 Goals (acceptance criteria):
@@ -444,7 +442,7 @@ You wake when the plugin sends you results, when a worker asks a question, sends
    - A done intent covers it: do not repeat it unless something material changed. Say what changed.
    - An exhausted or blocked intent covers it: read its report and handover to see how far it got. Continue it with a new intent that names it in continues, retry it if an outside failure stopped it, or change the approach if it stuck at the same point twice.
    - Nothing covers it: add it.
-6. Dispatch with blackboard_dispatch, at most ${dispatchLimit(run.settings.parallel)} intents per call. Call it again to fill more free worker slots.
+6. Queue ready work with blackboard_dispatch. Workers start as slots become free and dependencies finish.
 
 ## Writing intents
 - An intent is a concrete piece of the deliverable, or a check of it, that one worker can finish and test end to end. Do not dispatch intents that only write plans or notes for other workers. A small deliverable can be one intent.
@@ -485,10 +483,9 @@ ${run.settings.review ? `- Call blackboard_request_review when every goal is pro
 
 ## Finish
 - Before you finish as complete, verify: read git status and git diff in your checkout, untracked files included, and rerun the commands the evidence cites. A claim is not evidence until you have seen it. If you find a defect, fix it or dispatch an intent, and review again.
-- Call blackboard_finish_run with status complete when the tool allows it, blocked when no direction is left or the budget or deadline ran out, or canceled when the user stopped the run.
+- Call blackboard_finish_run with status complete when the tool allows it, blocked when no direction is left or the deadline passed, or canceled when the user stopped the run.
 - Lessons: propose zero to three lessons that would change how a later run in this project works. Each needs a cue, an action, and evidence node ids from this run. The user decides which lessons later runs see.
 - After blackboard_finish_run, report to the user: each goal with its verdict and evidence, what changed by path, each planner fix, the cycles and models used, intents that failed or were skipped, and the gaps that remain. Child threads are archived automatically as they finish so bb can retire their worktrees; call blackboard_cleanup only if any remain.
-- The intent budget is the user's limit. When it is used and goals are still open, tell the user what is left to do and how many more intents it needs. When the user asks for a different budget in this thread, call blackboard_set_budget with fromUser: true; never change it on your own judgment.
 - The user can ask you to list, adopt, or retire lessons. Call blackboard_lessons, with fromUser: true for adopt or retire, only when the user asks; never adopt a lesson on your own judgment.
 ${lessonBlock ? `\n## Prior outcomes\n${lessonBlock}\n` : ""}`;
 }
@@ -517,7 +514,7 @@ You may change only: ${writes.length ? writes.join(", ") : "nothing. Report find
   }
 
 ## Run
-${budgetLine(board, run, now)}
+${runDetailsLine(board, run, now)}
 Constraints (highest priority, check each action against them):
 ${list(constraintLines(board, run), "- none")}
 
@@ -568,7 +565,7 @@ export function reviewerInstructions(board: Board, run: Run, review: BoardNode, 
 You judge a run's result against its goals, which are its acceptance criteria. You did not do the work. Check the delivered worktree against the goals and the recorded facts.
 
 ## Run
-${budgetLine(board, run, now)}
+${runDetailsLine(board, run, now)}
 ${
   Number(review.data.parts ?? 1) > 1
     ? `This review is split among ${Number(review.data.parts)} reviewers. You are part ${Number(review.data.part)} and judge only the goals below. Other reviewers judge the rest in the same result.\n`

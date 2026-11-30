@@ -40,7 +40,6 @@ const runView = z.object({
   finishedAt: z.number().nullable(),
   settings: z.object({
     parallel: z.number(),
-    maxIntents: z.number(),
     workspace: z.enum(["pending", "shared", "worktree"]),
     checks: z.enum(["review", "once", "thorough"]),
     review: z.boolean(),

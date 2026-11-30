@@ -24,7 +24,6 @@
   },
   "blackboard": {
     "parallel": 3,
-    "maxIntents": 30,
     "checks": "once",
     "review": true,
     "workerVisibility": "visible",

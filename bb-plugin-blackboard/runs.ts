@@ -207,7 +207,6 @@ export function createRuns(rt: Runtime): RunsApi {
     const runSettings: RunSettings = {
       ...defaultRunSettings(),
       parallel: input.parallel ?? rt.settings.parallel,
-      maxIntents: input.maxIntents ?? rt.settings.maxIntents,
       checks: input.checks ?? (rt.settings.checks as RunSettings["checks"]),
       review: input.review ?? rt.settings.review,
       setup: input.setup?.trim() || null,

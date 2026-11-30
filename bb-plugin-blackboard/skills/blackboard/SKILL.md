@@ -63,11 +63,12 @@ bb blackboard start "Port the CLI from yargs to commander and keep every flag" \
   --setup "pnpm install" --smoke "pnpm typecheck" \
   --worker-provider codex --worker-model gpt-5.5 \
   --reviewer-provider claude-code --reviewer-model claude-opus-5-5 \
-  --parallel 6 --max-intents 20 --deadline 2h
+  --parallel 6 --deadline 2h
 ```
 
 `--parallel` takes 1 to 16. Raise it only when the work splits into pieces
-with separate files. The planner can fill every slot in one dispatch call.
+with separate files. The planner can queue work in one dispatch call. Workers
+start as slots become free and dependencies finish.
 
 The planner works in the calling thread's environment when that thread is in
 the run's project. Otherwise, for example with `--project <id>` from a terminal
@@ -143,9 +144,7 @@ guidance, goals, and constraints, answer questions, and stop workers. Finished
 worker and reviewer threads are archived automatically when they are done (and
 `blackboard_cleanup` archives any that remain). It lists lessons with
 `blackboard_lessons`, and adopts or retires one with `fromUser: true` only on
-the user's request. It changes the intent budget with `blackboard_set_budget`
-and `fromUser: true`, also only on the user's request. From another thread,
-run `bb blackboard budget`.
+the user's request.
 
 Each of these commands records the change and tells the planner:
 
@@ -153,7 +152,6 @@ Each of these commands records the change and tells the planner:
 | --- | --- |
 | `bb blackboard hint <run> <text>` | Adds user guidance. The run needs a review after it before it can complete. |
 | `bb blackboard goal <run> <text>` | Adds a goal, which reopens a finished run. |
-| `bb blackboard budget <run> <intents>` | Changes the run's intent budget and tells the planner. `50` sets a new total and `+20` adds intents. The total is at most 200 and not less than the number already used. |
 | `bb blackboard constraint <run> <text> --type deny\|allow` | Adds a rule every new worker sees. |
 | `bb blackboard answer <question-id> <text>` | Answers a worker's question; the worker resumes. |
 | `bb blackboard cancel <run>` | Ends the run, then stops its workers, reviewer, and planner turn. The planner's tools refuse work on a canceled run, so only the user can reopen it. |
@@ -197,7 +195,7 @@ By default later runs see only adopted lessons.
 
 Set these in bb's plugin settings for Blackboard:
 
-- Default workers at once (3, up to 16) and default intent budget per run (30).
+- Default workers at once (3, up to 16).
 - Most reviewers per review (3). The goals are split evenly among them.
 - Run the smoke check on each patch before it reaches the checkout (on).
 - Seconds of finished work batched into one planner message (20). 0 sends

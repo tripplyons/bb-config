@@ -149,7 +149,6 @@ export interface Target {
 
 export interface RunSettings {
   parallel: number;
-  maxIntents: number;
   workspace: WorkspaceMode;
   checks: CheckMode;
   /** When true, a run completes only after a reviewer passes every goal. */
@@ -216,11 +215,6 @@ export interface Contention {
   intents: number[];
 }
 
-/** Most intents one dispatch call may queue: enough to fill every worker slot, and at least four. */
-export function dispatchLimit(parallel: number): number {
-  return Math.max(4, Math.floor(parallel));
-}
-
 export interface TodoItem {
   text: string;
   status: "pending" | "in_progress" | "completed";
@@ -284,9 +278,7 @@ export type IntentStatus =
   // Finished, but its patch is not in the checkout yet.
   | "unmerged";
 export const LIVE_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging"];
-/** The largest intent budget a run can have. */
-export const MAX_BUDGET = 200;
-/** Every status that counts against the run's intent budget. */
+/** Intent statuses included in run statistics. Skipped intents never ran. */
 export const COUNTED_INTENT: readonly IntentStatus[] = ["queued", "running", "waiting", "merging", "done", "blocked", "exhausted", "stopped", "unmerged"];
 export const SETTLED_INTENT: readonly IntentStatus[] = [
   "done",
@@ -418,7 +410,6 @@ export function emptyTarget(): Target {
 export function defaultRunSettings(): RunSettings {
   return {
     parallel: 3,
-    maxIntents: 30,
     workspace: "pending",
     checks: "once",
     review: true,
@@ -749,22 +740,6 @@ export class Board {
     return run;
   }
 
-  /**
-   * Changes a run's intent budget to a new total, or by a number of intents.
-   * The budget is the user's limit, so callers must act on the user's word.
-   */
-  setBudget(runId: string, change: { total: number } | { add: number }): { run: Run; before: number; total: number; used: number } {
-    const run = this.requireRun(runId);
-    const before = run.settings.maxIntents;
-    const used = this.countNodes(runId, "intent", COUNTED_INTENT);
-    const total = "total" in change ? change.total : before + change.add;
-    if (!Number.isInteger(total)) throw new BoardError("the budget must be a whole number of intents");
-    if (total > MAX_BUDGET) throw new BoardError(`a run's budget is at most ${MAX_BUDGET} intents, and ${total} was asked for`);
-    if (total < 1 || total < used) throw new BoardError(`run ${runId} has already used ${used} intents, so its budget cannot be ${total}`);
-    if (total === before) return { run, before, total, used };
-    return { run: this.updateRun(runId, { settings: { ...run.settings, maxIntents: total } }), before, total, used };
-  }
-
   /** Reopens a finished run. Used when the user adds a goal or work. */
   reopen(runId: string, origin: string): Run {
     const run = this.assertReopenable(runId, origin);
@@ -1062,25 +1037,17 @@ export class Board {
   /**
    * Queues new intents. Refuses an intent that repeats a live one, one whose
    * writes overlap a live intent it does not depend on, more check intents
-   * than the run's check mode allows, and anything past the budget or the
-   * deadline. `dependsOn` names an existing intent by id or an intent in the
-   * same batch by its `key`.
+   * than the run's check mode allows, and anything past the deadline.
+   * `dependsOn` names an existing intent by id or an intent in the same batch
+   * by its `key`.
    */
   addIntents(runId: string, specs: IntentSpec[], origin: string): BoardNode[] {
     const run = this.assertReopenable(runId, origin);
     if (specs.length === 0) throw new BoardError(`give at least one intent`);
-    const limit = dispatchLimit(run.settings.parallel);
-    if (specs.length > limit) throw new BoardError(`dispatch at most ${limit} intents per call in this run; keep the highest-value ones`);
     if (run.deadlineAt !== null && this.now() > run.deadlineAt) {
       throw new BoardError(`the run's deadline has passed. Verify what exists and finish the run.`);
     }
     if (this.liveReview(runId)) throw new BoardError(`a review is in progress; wait for its result before you dispatch`);
-    const used = this.countNodes(runId, "intent", COUNTED_INTENT);
-    if (used + specs.length > run.settings.maxIntents) {
-      throw new BoardError(
-        `the run's budget is ${run.settings.maxIntents} intents and ${used} are used. Verify what exists and finish the run, or tell the user what is left to do and ask for a larger budget. When the user agrees in your thread, call blackboard_set_budget with fromUser: true. The user can also run \`bb blackboard budget ${runId} +10\`.`,
-      );
-    }
     const live = this.listNodes(runId, "intent", { statuses: [...LIVE_INTENT, "unmerged"] });
     const liveKeys = new Map(live.filter((n) => n.status !== "unmerged").map((n) => [normalizeText(n.summary), n.id]));
     const batchKeys = new Set<string>();
@@ -1105,7 +1072,6 @@ export class Board {
           throw new BoardError(`this run allows one check intent per cycle and cycle ${run.cycle} ${thisCycle ? "already has one" : "would get " + checks}. Make one check intent depend on all the work it checks; the reviewer checks every goal anyway.`);
         }
       }
-      if (checks > 1) throw new BoardError(`dispatch at most one check intent per call; make it depend on all the work it checks`);
     }
     const goals = this.listNodes(runId, "goal", { statuses: ["open"] });
     const workerCount = Math.max(1, run.settings.workers.length);

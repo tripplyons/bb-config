@@ -3,7 +3,6 @@
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { MAX_BUDGET } from "./board.js";
 import { MAX_PARALLEL } from "./schemas.js";
 
 export function defineSettings(bb: BbPluginApi) {
@@ -42,12 +41,6 @@ export function defineSettings(bb: BbPluginApi) {
       label: "Minutes without activity before a running intent counts as stalled (0 turns the watchdog off)",
       default: 30,
       experimental_schema: z.number().int().min(0).max(1440),
-    },
-    maxIntents: {
-      type: "number",
-      label: "Default intent budget per run",
-      default: 30,
-      experimental_schema: z.number().int().min(1).max(MAX_BUDGET),
     },
     checks: {
       type: "select",

@@ -1,7 +1,7 @@
 // Tool name lists for each role and the zod schemas of tool and CLI input.
 
 import { z } from "zod";
-import { MAX_BUDGET, type Target } from "./board.js";
+import type { Target } from "./board.js";
 
 export const START_TOOLS = ["blackboard_start"] as const;
 const READ_TOOLS = [
@@ -29,7 +29,6 @@ export const PLANNER_TOOLS = [
   "blackboard_finish_run",
   "blackboard_cleanup",
   "blackboard_lessons",
-  "blackboard_set_budget",
 ] as const;
 export const WORKER_TOOLS = [
   ...READ_TOOLS,
@@ -105,7 +104,6 @@ export const startSchema = z.object({
     .boolean()
     .optional()
     .describe("Run the smoke check on each patch in its worker's worktree before the patch reaches the checkout. Needs smokeCheck."),
-  maxIntents: z.number().int().min(1).max(MAX_BUDGET).optional().describe("Total intent budget for the run."),
   deadlineMinutes: z.number().int().min(1).max(10080).optional().describe("Minutes until the run should wrap up."),
   workers: z
     .array(targetSchema)

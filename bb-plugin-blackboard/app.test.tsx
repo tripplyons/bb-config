@@ -84,7 +84,6 @@ function view(): BoardView {
       finishedAt: null,
       settings: {
         parallel: 3,
-        maxIntents: 30,
         workspace: "worktree",
         checks: "once",
         review: true,
@@ -144,7 +143,7 @@ describe("Board tab", () => {
     expect(slot.getByText("6.2s < 10s")).toBeTruthy();
     expect(slot.getByText(/works on the highlighted intent/)).toBeTruthy();
     expect(slot.getByText("Worktrees from 0123456")).toBeTruthy();
-    expect(slot.getByText("6 of 30 used, 3 at once")).toBeTruthy();
+    expect(slot.getByText("6 total, up to 3 workers at once")).toBeTruthy();
     // The merge queue, an intent's cost, and the run's measured cost.
     expect(slot.getByText("In the merge queue")).toBeTruthy();
     expect(slot.getByText("Queued 4 s, worked 5 min, merge 21 s, 49k tokens")).toBeTruthy();

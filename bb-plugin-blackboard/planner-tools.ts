@@ -1,11 +1,11 @@
 // Tools only the planner may call.
 
 import { z } from "zod";
-import { BoardError, dispatchLimit, LIVE_INTENT, MAX_BUDGET, oneLine } from "./board.js";
+import { BoardError, LIVE_INTENT, oneLine } from "./board.js";
 import { span } from "./format.js";
 import * as git from "./git.js";
 import { reviewerBrief } from "./prompts.js";
-import { intentSchema, lessonSchema, MAX_PARALLEL } from "./schemas.js";
+import { intentSchema, lessonSchema } from "./schemas.js";
 import { pausedUntil } from "./dispatch.js";
 import { message, REVIEW } from "./shared.js";
 import { targetArgs } from "./workspace.js";
@@ -81,9 +81,9 @@ export function registerPlannerTools(rt: Runtime): void {
   rt.tool({
     name: "blackboard_dispatch",
     description:
-      "Queue new intents: as many per call as the run has worker slots, and at least 4. Each becomes a worker thread in its own worktree when its dependencies are done and a slot is free. Refuses an intent that repeats a live one, writes that overlap a concurrent intent, and check intents beyond the run's check mode.",
+      "Queue one or more intents. Each becomes a worker thread in its own worktree when its dependencies are done and a slot is free. Refuses an intent that repeats a live one, writes that overlap a concurrent intent, and check intents beyond the run's check mode.",
     labels: ["Dispatching intents", "Dispatched intents"],
-    parameters: z.object({ intents: z.array(intentSchema).min(1).max(dispatchLimit(MAX_PARALLEL)) }),
+    parameters: z.object({ intents: z.array(intentSchema).min(1) }),
     async execute(params, ctx) {
       const run = await rt.requirePlanner(ctx.threadId);
       const added = board.addIntents(run.id, params.intents, "planner");
@@ -91,12 +91,25 @@ export function registerPlannerTools(rt: Runtime): void {
       const started = await rt.pump(run.id);
       const byId = new Map(started.map((s) => [s.intent.id, s]));
       const paused = pausedUntil(board.requireRun(run.id));
-      const lines = added.map((intent) => {
+      const lines: string[] = [];
+      const queuedPreviewLimit = 16;
+      let queued = 0;
+      for (const intent of added) {
         const s = byId.get(intent.id);
-        if (s?.threadId) return `#${intent.id} started: @thread:${s.threadId}`;
-        if (s?.error) return `#${intent.id} could not start: ${s.error}`;
-        return `#${intent.id} queued (waits for ${paused ? "the pause to end, " : ""}dependencies or a free slot)`;
-      });
+        if (s?.threadId) {
+          lines.push(`#${intent.id} started: @thread:${s.threadId}`);
+        } else if (s?.error) {
+          lines.push(`#${intent.id} could not start: ${s.error}`);
+        } else {
+          queued += 1;
+          if (queued <= queuedPreviewLimit) {
+            lines.push(`#${intent.id} queued (waits for ${paused ? "the pause to end, " : ""}dependencies or a free slot)`);
+          }
+        }
+      }
+      if (queued > queuedPreviewLimit) {
+        lines.push(`${queued - queuedPreviewLimit} more intents queued. See blackboard_overview for the full list.`);
+      }
       if (paused) {
         lines.push(`Dispatch is paused for ${span(paused - Date.now())} more, because several threads hit a provider limit close together. Queued intents start by themselves when the pause ends.`);
       }
@@ -346,7 +359,7 @@ export function registerPlannerTools(rt: Runtime): void {
   rt.tool({
     name: "blackboard_finish_run",
     description:
-      "End the run. complete requires every goal met, every patch integrated, and (when the run requires one) a complete review with nothing recorded after it. blocked means no direction is left or the budget ran out; canceled means the user stopped it. Admits lessons as candidates for the user.",
+      "End the run. complete requires every goal met, every patch integrated, and (when the run requires one) a complete review with nothing recorded after it. blocked means no direction is left or the deadline passed; canceled means the user stopped it. Admits lessons as candidates for the user.",
     labels: ["Finishing the run", "Finished the run"],
     parameters: z.object({
       status: z.enum(["complete", "blocked", "canceled"]),
@@ -384,29 +397,6 @@ export function registerPlannerTools(rt: Runtime): void {
     async execute(_params, ctx) {
       const run = await rt.requirePlanner(ctx.threadId, { finished: true });
       return archiveReport(await rt.archiveChildren(run));
-    },
-  });
-
-  rt.tool({
-    name: "blackboard_set_budget",
-    description:
-      "Change the run's intent budget. The budget is the user's limit: call this only when the user asks for it in this conversation, and set fromUser; never change it on your own judgment. Pass maxIntents for a new total, or add for that many more intents.",
-    labels: ["Changing the budget", "Changed the budget"],
-    parameters: z.object({
-      maxIntents: z.number().int().min(1).max(MAX_BUDGET).optional().describe("The new total budget. It cannot be less than the intents already used."),
-      add: z.number().int().min(1).max(MAX_BUDGET).optional().describe("Intents to add to the current budget. Use this or maxIntents, not both."),
-      fromUser: z.boolean().optional().describe("Must be true: the user asked for this change."),
-    }),
-    async execute(params, ctx) {
-      const run = await rt.requirePlanner(ctx.threadId, { finished: true });
-      if (params.fromUser !== true) throw new BoardError("only the user can change the budget. Tell them what is left to do and ask, and pass fromUser: true once they say so.");
-      if ((params.maxIntents === undefined) === (params.add === undefined)) throw new BoardError("pass maxIntents for a new total or add for more intents, and not both");
-      const changed = board.setBudget(run.id, params.add !== undefined ? { add: params.add } : { total: params.maxIntents! });
-      const left = changed.total - changed.used;
-      if (changed.total === changed.before) return `The budget is already ${changed.before} intents: ${changed.used} used, ${left} left.`;
-      return `Budget changed from ${changed.before} to ${changed.total} intents: ${changed.used} used, ${left} left.${
-        changed.run.status === "running" ? "" : changed.run.status === "canceled" ? " The user canceled this run, and only the user can reopen it." : " The run is finished; dispatching an intent reopens it."
-      }`;
     },
   });
 
