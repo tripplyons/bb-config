@@ -11,6 +11,10 @@
     "source": "path:/Users/tripp/projects/bb-config/bb-plugin-agent-memory",
     "enabled": true
   },
+  "antigravity": {
+    "source": "path:/Users/tripp/projects/bb-config/bb-plugin-antigravity",
+    "enabled": true
+  },
   "ask-user-question": {
     "source": "builtin:ask-user-question",
     "enabled": true
