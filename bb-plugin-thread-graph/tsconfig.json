@@ -15,6 +15,12 @@
     "paths": {
       "@/*": [
         "./*"
+      ],
+      "react": [
+        "./node_modules/@types/react"
+      ],
+      "@get-bb/plugin-sdk/app": [
+        "./node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-app.d.ts"
       ]
     },
     "noEmit": true,
@@ -29,6 +35,7 @@
     "components",
     "lib",
     "hooks",
-    "thread-details.ts"
+    "../shared/thread-preview/thread-details.ts",
+    "../shared/thread-preview/preview-text.ts"
   ]
 }

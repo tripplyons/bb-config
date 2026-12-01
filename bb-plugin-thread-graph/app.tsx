@@ -15,7 +15,7 @@ import { Icon } from "@/components/ui/icon";
 import { buildThreadGraph, DEFAULT_GRAPH_FORCES, GRAPH_FORCE_FIELDS, type GraphForceId } from "./graph-logic";
 import { graphActions, useGraphState } from "./graph-store";
 import { ThreadGraph, type GraphItem } from "./graph";
-import { useThreadDetails } from "./thread-details";
+import { useThreadDetails } from "../shared/thread-preview/thread-details";
 
 /** A thread is working while a turn runs, a background agent runs, or it waits on the user. */
 const isWorking = (thread: PluginSidebarThread) =>

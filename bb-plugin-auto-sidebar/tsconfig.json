@@ -14,7 +14,15 @@
       "node"
     ],
     "noEmit": true,
-    "skipLibCheck": false
+    "skipLibCheck": false,
+    "paths": {
+      "react": [
+        "./node_modules/@types/react"
+      ],
+      "@get-bb/plugin-sdk/app": [
+        "./node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-app.d.ts"
+      ]
+    }
   },
   "include": [
     "server.ts",
@@ -22,6 +30,8 @@
     "sidebar-logic.ts",
     "thread-list.tsx",
     "sidebar-logic.test.ts",
-    "app.test.tsx"
+    "app.test.tsx",
+    "../shared/thread-preview/thread-details.ts",
+    "../shared/thread-preview/preview-text.ts"
   ]
 }

@@ -1,11 +1,12 @@
-// Per-thread details the sidebar thread list does not carry: the latest
+// Per-thread details the sidebar thread list does not carry, shared by
+// bb-plugin-thread-graph and bb-plugin-auto-sidebar: the latest
 // assistant message or thinking (for the card preview) and the subagents
 // still running. Both come from the thread's timeline. Tool calls are work
 // rows, not messages, so they never reach a preview.
 import { type PluginSidebarThread, useSdk } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState } from "react";
 
-import { plainPreviewText } from "./graph-logic";
+import { plainPreviewText } from "./preview-text";
 
 export interface RunningSubagent {
   /** The delegation row's id, stable while the subagent runs. */
@@ -193,12 +194,15 @@ export function useThreadDetails(
       const key = threadKey(thread);
       inFlight.add(thread.id);
       let succeeded = false;
-      sdk.threads
-        .timeline({
-          threadId: thread.id,
-          segmentLimit: "4",
-          includeNestedRows: "true",
-        })
+      // Starting from a resolved promise turns a synchronous throw into a failed read.
+      Promise.resolve()
+        .then(() =>
+          sdk.threads.timeline({
+            threadId: thread.id,
+            segmentLimit: "4",
+            includeNestedRows: "true",
+          }),
+        )
         .then(
           (timeline) => {
             succeeded = true;

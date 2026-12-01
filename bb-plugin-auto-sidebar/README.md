@@ -4,8 +4,9 @@ A bb plugin that replaces the sidebar thread list with three automatically manag
 
 - **Working**: threads that are currently running (active/starting/stopping/provisioning, background agents/commands/workflows, plan mode, or a running plugin row status) or waiting (pending interaction, queued message waiting to send, pending start, or waiting for host).
 - **Active**: non-archived threads that are not running or waiting (including finished unread or errored threads), sorted newest-updated first.
-- **Archived**: archived threads sorted newest-archived first, collapsed by default, with a **Show more** button to load older pages.
+- **Archived**: archived threads sorted newest-archived first, collapsed by default. The plugin loads every archived page in the background so the header shows the exact count; it shows `…` until the last page arrives. The list shows 50 top-level threads at a time, with a **Show more** button.
 - **Child nesting**: child threads nest under their parent within the same lifecycle. If any descendant is working, the root tree appears in **Working**.
+- **Previews**: each non-archived row shows the thread's latest assistant reply or thinking under its title, cut to 3 lines, with each reasoning heading on its own line. Working threads refresh every 3 seconds. The code is in `../shared/thread-preview/`, shared with the Thread Graph plugin.
 - **Row actions**: hover **Archive/Unarchive** and **More actions**, right-click context menu, inline rename, drag-to-split, and bb keyboard shortcut targets.
 
 ## Files
@@ -15,6 +16,7 @@ A bb plugin that replaces the sidebar thread list with three automatically manag
 - `sidebar-logic.ts`: pure thread grouping, parent/child tree building, reveal resolution, and persisted state validation.
 - `server.ts`: minimal backend entry required by bb.
 - `sidebar-logic.test.ts` and `app.test.tsx`: unit and component tests.
+- `vitest.config.ts`: dedupes React and the SDK, so tests load one copy of each when they import `../shared`.
 
 ## Build and install
 

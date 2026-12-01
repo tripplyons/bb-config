@@ -17,7 +17,7 @@ A bb plugin that draws every active thread as a force-directed graph. It is a po
 - `graph.tsx`: the cards, pan, zoom and fit.
 - `graph-logic.ts`: graph building and the force simulation.
 - `graph-store.ts`: the layout forces and the settings panel state.
-- `thread-details.ts`: reads each thread's timeline for the card preview and running subagents.
+- `../shared/thread-preview/`: reads each thread's timeline for the card preview and running subagents, and turns the markdown into preview text. The auto sidebar uses the same code.
 - `server.ts`: an empty backend; bb requires one.
 
 ## Build and install

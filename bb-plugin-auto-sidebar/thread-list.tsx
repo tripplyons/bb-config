@@ -43,6 +43,7 @@ import {
   type PersistedCollapseState,
   type ThreadNode,
 } from "./sidebar-logic";
+import { useThreadDetails } from "../shared/thread-preview/thread-details";
 
 function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
@@ -53,6 +54,12 @@ const SECTION_META: readonly { id: AutoSectionId; label: string }[] = [
   { id: "active", label: "Active" },
   { id: "archived", label: "Archived" },
 ];
+
+/** Top-level archived threads shown before each "Show more". */
+const ARCHIVED_PAGE_SIZE = 50;
+
+const SHOW_MORE_CLASS =
+  "mt-0.5 flex w-full items-center justify-center rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 function getCollapseStorageKey(pluginId: string): string {
   return `bb-plugin:${pluginId}:collapse-v1`;
@@ -85,6 +92,8 @@ interface ThreadRowProps {
   descendantThreads: readonly PluginSidebarThread[];
   hasDescendantDraft: boolean;
   descendantRowStatus: PluginSidebarThreadRowStatus | null;
+  /** The latest assistant reply or thinking, shown under the title; null for none. */
+  preview: string | null;
   isActive: boolean;
   isCompactViewport: boolean;
   isRenaming: boolean;
@@ -102,6 +111,7 @@ const ThreadRow = memo(function ThreadRow({
   descendantThreads,
   hasDescendantDraft,
   descendantRowStatus,
+  preview,
   isActive,
   isCompactViewport,
   isRenaming,
@@ -213,7 +223,8 @@ const ThreadRow = memo(function ThreadRow({
         data-menu-open={menuOpen ? "true" : undefined}
         style={{ paddingLeft: `${indentPx}px` }}
         className={cn(
-          "group/row relative flex min-h-7 items-center gap-1 rounded-md pr-1 text-sm transition-colors",
+          "group/row relative flex min-h-7 gap-1 rounded-md pr-1 text-sm transition-colors",
+          preview ? "items-start" : "items-center",
           highlighted
             ? "bg-accent font-medium text-accent-foreground"
             : isInSplit
@@ -234,7 +245,11 @@ const ThreadRow = memo(function ThreadRow({
               event.stopPropagation();
               onToggleThreadCollapse(thread.id);
             }}
-            className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className={cn(
+              "inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+              // Center on the title line, which has py-1 and a 1.25rem line height.
+              preview && "mt-1.5",
+            )}
           >
             <BbIcon
               name={isCollapsed ? "ChevronRight" : "ChevronDown"}
@@ -276,10 +291,13 @@ const ThreadRow = memo(function ThreadRow({
             title={thread.displayTitle}
             {...split.splitProps}
             onClick={handleAnchorClick}
-            className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pr-1 text-inherit no-underline outline-none focus-visible:underline"
+            className={cn(
+              "flex min-w-0 flex-1 gap-1.5 py-1 pr-1 text-inherit no-underline outline-none focus-visible:underline",
+              preview ? "items-start" : "items-center",
+            )}
           >
             {showGlyph ? (
-              <span className="inline-flex shrink-0 items-center">
+              <span className="inline-flex h-5 shrink-0 items-center">
                 <ThreadStatusGlyph
                   indicator={resolvedStatus.indicator}
                   archived={thread.isArchived}
@@ -288,8 +306,16 @@ const ThreadRow = memo(function ThreadRow({
                 />
               </span>
             ) : null}
-            <span className="min-w-0 flex-1 truncate">
-              <ThreadTitle threadId={thread.id} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="min-w-0 truncate">
+                <ThreadTitle threadId={thread.id} />
+              </span>
+              {preview ? (
+                // pre-line keeps the breaks plainPreviewText puts between reasoning headings.
+                <span className="line-clamp-3 break-words whitespace-pre-line text-xs font-normal text-muted-foreground">
+                  {preview}
+                </span>
+              ) : null}
             </span>
           </a>
         )}
@@ -298,6 +324,7 @@ const ThreadRow = memo(function ThreadRow({
           <kbd
             className={cn(
               "shrink-0 rounded border border-border bg-background px-1 py-0.5 font-mono text-[10px] leading-none text-muted-foreground",
+              preview && "mt-1.5",
               !isCompactViewport && "group-hover/row:opacity-0 group-focus-within/row:opacity-0",
               menuOpen && !isCompactViewport && "opacity-0",
             )}
@@ -313,7 +340,9 @@ const ThreadRow = memo(function ThreadRow({
               isCompactViewport
                 ? "opacity-100"
                 : cn(
-                    "absolute top-1/2 right-1 z-10 -translate-y-1/2 rounded-md bg-accent pl-1 transition-opacity",
+                    "absolute right-1 z-10 rounded-md bg-accent pl-1 transition-opacity",
+                    // With a preview, stay on the title line.
+                    preview ? "top-0.5" : "top-1/2 -translate-y-1/2",
                     menuOpen
                       ? "pointer-events-auto opacity-100"
                       : "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100",
@@ -386,6 +415,24 @@ export function AutoSidebarThreadList({
     });
   const draftIds = useSidebarThreadDraftIds();
   const rowStatuses = useSidebarThreadRowStatuses();
+
+  // Archived rows keep one line, so only the others need previews.
+  const previewThreads = useMemo(() => threads.filter((thread) => !thread.isArchived), [threads]);
+  const details = useThreadDetails(previewThreads);
+
+  // The server has no archived count, so load every archived page to count them exactly.
+  // A failed page waits for the Retry button.
+  const archivedHasNextPage = archivedState?.hasNextPage ?? false;
+  const archivedFetching = archivedState?.isFetchingNextPage ?? false;
+  const archivedFetchError = archivedState?.isFetchNextPageError ?? false;
+  const fetchNextArchivedPage = archivedState?.fetchNextPage;
+  useEffect(() => {
+    if (!archivedHasNextPage || archivedFetching || archivedFetchError || !fetchNextArchivedPage)
+      return;
+    void fetchNextArchivedPage();
+  }, [archivedHasNextPage, archivedFetching, archivedFetchError, fetchNextArchivedPage]);
+  const archivedComplete = archivedState === null || !archivedHasNextPage;
+  const [archivedLimit, setArchivedLimit] = useState(ARCHIVED_PAGE_SIZE);
 
   const [persistedCollapse, setPersistedCollapse] = useState<PersistedCollapseState>(() =>
     readPersistedCollapseState(storageKey),
@@ -566,10 +613,14 @@ export function AutoSidebarThreadList({
         const isCollapsed =
           persistedCollapsedSections.has(section.id) && !revealedSections.has(section.id);
         const allSectionThreads = collectSectionThreads(section.nodes);
-        const totalCount =
-          section.id === "archived" && archivedState?.hasNextPage
-            ? `${allSectionThreads.length}+`
-            : String(allSectionThreads.length);
+        // Until every archived page is in, the count would be short, so show none.
+        const countReady = section.id !== "archived" || archivedComplete;
+        const totalCount = countReady ? String(allSectionThreads.length) : "…";
+        // Archived threads show a page at a time; the limit counts top-level threads.
+        const shownNodes =
+          section.id === "archived" ? section.nodes.slice(0, archivedLimit) : section.nodes;
+        const hasHiddenArchived =
+          section.id === "archived" && section.nodes.length > archivedLimit;
 
         const rollupStatus =
           isCollapsed && section.id !== "archived"
@@ -589,7 +640,7 @@ export function AutoSidebarThreadList({
 
         const rows = isCollapsed
           ? []
-          : flattenVisibleNodes(section.nodes, effectiveCollapsedThreads);
+          : flattenVisibleNodes(shownNodes, effectiveCollapsedThreads);
 
         return (
           <section key={section.id} aria-label={section.label} className="flex flex-col gap-0.5">
@@ -604,7 +655,12 @@ export function AutoSidebarThreadList({
                 className="size-3 shrink-0"
               />
               <span className="truncate">{section.label}</span>
-              <span className="tabular-nums text-[11px] opacity-80">{totalCount}</span>
+              <span
+                className="tabular-nums text-[11px] opacity-80"
+                aria-label={countReady ? undefined : "Counting"}
+              >
+                {totalCount}
+              </span>
               {showRollupGlyph && rollupStatus !== null ? (
                 <span className="ml-auto inline-flex shrink-0 items-center">
                   <ThreadStatusGlyph
@@ -637,6 +693,11 @@ export function AutoSidebarThreadList({
                       descendantThreads={row.descendantThreads}
                       hasDescendantDraft={hasDescendantDraft}
                       descendantRowStatus={descendantRowStatus}
+                      preview={
+                        row.node.thread.isArchived
+                          ? null
+                          : (details.get(row.node.thread.id)?.preview ?? null)
+                      }
                       isActive={row.node.thread.id === activeThreadId}
                       isCompactViewport={isCompactViewport}
                       isRenaming={renamingThreadId === row.node.thread.id}
@@ -648,20 +709,25 @@ export function AutoSidebarThreadList({
                   );
                 })}
 
-                {section.id === "archived" && archivedState?.hasNextPage ? (
+                {hasHiddenArchived ? (
                   <button
                     type="button"
-                    disabled={archivedState.isFetchingNextPage}
-                    onClick={() => {
-                      void archivedState.fetchNextPage();
-                    }}
-                    className="mt-0.5 flex w-full items-center justify-center rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    onClick={() => setArchivedLimit((limit) => limit + ARCHIVED_PAGE_SIZE)}
+                    className={SHOW_MORE_CLASS}
                   >
-                    {archivedState.isFetchingNextPage
-                      ? "Loading…"
-                      : archivedState.isFetchNextPageError
-                        ? "Retry loading archived"
-                        : "Show more"}
+                    Show more
+                  </button>
+                ) : null}
+                {section.id === "archived" && archivedFetchError ? (
+                  <button
+                    type="button"
+                    disabled={archivedFetching}
+                    onClick={() => {
+                      void fetchNextArchivedPage?.();
+                    }}
+                    className={SHOW_MORE_CLASS}
+                  >
+                    {archivedFetching ? "Loading…" : "Retry loading archived"}
                   </button>
                 ) : null}
               </div>

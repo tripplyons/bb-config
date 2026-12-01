@@ -63,7 +63,7 @@ describe("auto-sidebar thread list slot", () => {
     expect(app.threadLists[0]?.title).toBe("Auto Sidebar");
   });
 
-  it("renders Working, Active, and Archived sections, hides empty ones, keeps Archived collapsed by default, and paginates Archived", async () => {
+  it("renders Working, Active, and Archived sections, hides empty ones, keeps Archived collapsed by default, and loads every archived page", async () => {
     const app = await loadPluginApp(() => import("./app"));
     const fetchNextPage = vi.fn(async () => {});
     const onNavigate = vi.fn();
@@ -117,7 +117,9 @@ describe("auto-sidebar thread list slot", () => {
 
     const archivedHeader = slot.getByRole("button", { name: /Archived/i });
     expect(archivedHeader.getAttribute("aria-expanded")).toBe("false");
-    expect(within(archivedHeader).getByText("1+")).toBeTruthy();
+    // More pages exist, so the count waits instead of guessing.
+    expect(within(archivedHeader).getByText("…")).toBeTruthy();
+    expect(fetchNextPage).toHaveBeenCalledTimes(1);
 
     fireEvent.click(archivedHeader);
     expect(archivedHeader.getAttribute("aria-expanded")).toBe("true");
@@ -127,10 +129,102 @@ describe("auto-sidebar thread list slot", () => {
       window.localStorage.getItem("bb-plugin:auto-sidebar:collapse-v1") ?? "{}",
     ) as { collapsedSections?: string[] };
     expect(persisted.collapsedSections).toEqual([]);
+    expect(slot.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
 
-    const showMoreButton = slot.getByRole("button", { name: "Show more" });
-    fireEvent.click(showMoreButton);
-    expect(fetchNextPage).toHaveBeenCalledTimes(1);
+  it("shows the exact archived count once loaded and reveals archived threads 50 at a time", async () => {
+    const app = await loadPluginApp(() => import("./app"));
+    const archived = Array.from({ length: 51 }, (_, index) =>
+      makeThread({
+        id: `thr_arch_${index}`,
+        title: `Archived ${index}`,
+        isArchived: true,
+        archivedAt: 10_000 - index,
+      }),
+    );
+
+    const slot = renderSlot(
+      app.threadLists[0]!,
+      {
+        activeThreadId: null,
+        activeProjectId: null,
+        isCompactViewport: false,
+        onNavigate: () => {},
+        searchQuery: "",
+      },
+      {
+        pluginId: "auto-sidebar",
+        sidebarThreads: {
+          status: "ready",
+          threads: archived,
+          experimental_archived: {
+            status: "ready",
+            hasNextPage: false,
+            isFetchingNextPage: false,
+            isFetchNextPageError: false,
+            fetchNextPage: async () => {},
+          },
+        },
+      },
+    );
+
+    const archivedHeader = slot.getByRole("button", { name: /Archived/i });
+    expect(within(archivedHeader).getByText("51")).toBeTruthy();
+    fireEvent.click(archivedHeader);
+    expect(slot.getByText("Archived 49")).toBeTruthy();
+    expect(slot.queryByText("Archived 50")).toBeNull();
+    fireEvent.click(slot.getByRole("button", { name: "Show more" }));
+    expect(slot.getByText("Archived 50")).toBeTruthy();
+    expect(slot.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("shows the latest reply under non-archived threads only", async () => {
+    const app = await loadPluginApp(() => import("./app"));
+    const timeline = vi.fn(async ({ threadId }: { threadId: string }) => ({
+      rows: [
+        {
+          kind: "turn",
+          children: [
+            {
+              kind: "system",
+              operationKind: "reasoning",
+              detail: `**Reading ${threadId}****Planning edits**`,
+            },
+          ],
+        },
+      ],
+      activeThinking: null,
+      activeBackgroundCommands: [],
+    }));
+    const active = makeThread({ id: "thr_act", title: "Active thread" });
+    const archived = makeThread({
+      id: "thr_arch",
+      title: "Archived thread",
+      isArchived: true,
+      archivedAt: 1000,
+    });
+
+    const slot = renderSlot(
+      app.threadLists[0]!,
+      {
+        activeThreadId: null,
+        activeProjectId: null,
+        isCompactViewport: false,
+        onNavigate: () => {},
+        searchQuery: "",
+      },
+      {
+        pluginId: "auto-sidebar",
+        sidebarThreads: { status: "ready", threads: [active, archived] },
+        sdk: { threads: { timeline } } as never,
+      },
+    );
+
+    fireEvent.click(slot.getByRole("button", { name: /Archived/i }));
+    const preview = await slot.findByText(/Reading thr_act/);
+    expect(preview.textContent).toBe("Reading thr_act\nPlanning edits");
+    expect(timeline.mock.calls.map(([args]) => args.threadId)).toEqual(["thr_act"]);
+    expect(slot.queryByText(/Reading thr_arch/)).toBeNull();
   });
 
   it("hides empty Working and Active sections and shows minimal empty state when there are no threads", async () => {
