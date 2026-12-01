@@ -149,7 +149,8 @@ const ThreadGraphCard = memo(function ThreadGraphCard(props: {
       {item.preview ? (
         <span
           className={cn(
-            "line-clamp-3 max-w-full shrink-0 break-words text-muted-foreground group-data-[zoom=far]/graph:hidden",
+            // pre-line keeps the breaks plainPreviewText puts between reasoning headings.
+            "line-clamp-3 max-w-full shrink-0 break-words whitespace-pre-line text-muted-foreground group-data-[zoom=far]/graph:hidden",
             root ? "text-xs leading-4" : "text-[0.6875rem] leading-4",
           )}
         >
