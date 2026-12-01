@@ -178,6 +178,31 @@ describe("auto-sidebar thread list slot", () => {
     expect(slot.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 
+  it("draws idle archived rows without an archive icon", async () => {
+    const app = await loadPluginApp(() => import("./app"));
+    const archived = makeThread({
+      id: "thr_arch",
+      title: "Archived thread",
+      isArchived: true,
+      archivedAt: 1000,
+    });
+    const slot = renderSlot(
+      app.threadLists[0]!,
+      {
+        activeThreadId: null,
+        activeProjectId: null,
+        isCompactViewport: false,
+        onNavigate: () => {},
+        searchQuery: "",
+      },
+      { pluginId: "auto-sidebar", sidebarThreads: { status: "ready", threads: [archived] } },
+    );
+    fireEvent.click(slot.getByRole("button", { name: /Archived/i }));
+    const link = slot.getByText("Archived thread").closest("a")!;
+    // Only the title column: no glyph before it.
+    expect(link.children).toHaveLength(1);
+  });
+
   it("shows the latest reply under non-archived threads only", async () => {
     const app = await loadPluginApp(() => import("./app"));
     const timeline = vi.fn(async ({ threadId }: { threadId: string }) => ({

@@ -157,10 +157,8 @@ const ThreadRow = memo(function ThreadRow({
     rowStatus: rowStatus ?? descendantRowStatus,
   });
 
-  const showGlyph =
-    thread.isArchived ||
-    resolvedStatus.indicator !== "none" ||
-    resolvedStatus.rowStatus !== null;
+  // Archived rows get no archive icon; like other rows, they show a glyph only for a status.
+  const showGlyph = resolvedStatus.indicator !== "none" || resolvedStatus.rowStatus !== null;
 
   const isInSplit = split.layout !== null;
   const isFocusedSplit =
@@ -264,7 +262,6 @@ const ThreadRow = memo(function ThreadRow({
               <span className="inline-flex shrink-0 items-center">
                 <ThreadStatusGlyph
                   indicator={resolvedStatus.indicator}
-                  archived={thread.isArchived}
                   rowStatus={resolvedStatus.rowStatus}
                   size="default"
                 />
@@ -300,7 +297,6 @@ const ThreadRow = memo(function ThreadRow({
               <span className="inline-flex h-5 shrink-0 items-center">
                 <ThreadStatusGlyph
                   indicator={resolvedStatus.indicator}
-                  archived={thread.isArchived}
                   rowStatus={resolvedStatus.rowStatus}
                   size="default"
                 />
