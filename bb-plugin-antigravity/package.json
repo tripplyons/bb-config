@@ -1,25 +1,18 @@
 {
   "name": "bb-plugin-antigravity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Runs Google Antigravity (agy acp) as a bb provider and reports its quota in Provider Usage.",
+  "description": "Shows Google Antigravity's weekly and 5-hour limits in bb's Provider Usage.",
   "engines": {
-    "bb": ">=0.50",
+    "bb": ">=0.51",
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Google Antigravity",
-    "description": "Runs Google Antigravity threads through `agy acp` and shows its weekly and 5-hour limits in Provider Usage.",
+    "name": "Google Antigravity usage",
+    "description": "Shows Google Antigravity's weekly and 5-hour limits in Provider Usage. bb's built-in ACP providers plugin runs the threads.",
     "branding": {
       "icon": "./icons/antigravity.svg"
     },
-    "experimental_providers": [
-      {
-        "kind": "agent",
-        "id": "acp-antigravity",
-        "displayName": "Google Antigravity"
-      }
-    ],
     "server": "./server.ts",
     "host": "./host.ts"
   },
@@ -29,10 +22,10 @@
     "build": "bb plugin build"
   },
   "dependencies": {
-    "@get-bb/plugin-sdk": "0.6.157",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
     "@types/node": "^22.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.1.1"

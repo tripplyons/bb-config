@@ -154,14 +154,23 @@ describe("createUsageReader", () => {
     const read = createUsageReader(run);
     let now = 1_000;
     const clock = () => now;
-    const [a, b] = await Promise.all([read(clock), read(clock)]);
+    const [a, b] = await Promise.all([read({ now: clock }), read({ now: clock })]);
     expect(a).toBe(b);
     expect(run).toHaveBeenCalledTimes(1);
     now += 29_000;
-    await read(clock);
+    await read({ now: clock });
     expect(run).toHaveBeenCalledTimes(1);
     now += 2_000;
-    await read(clock);
+    await read({ now: clock });
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips the cache on refresh", async () => {
+    const run = vi.fn(async () => ok(sample));
+    const read = createUsageReader(run);
+    const clock = () => 1_000;
+    await read({ now: clock });
+    await read({ now: clock, refresh: true });
     expect(run).toHaveBeenCalledTimes(2);
   });
 });

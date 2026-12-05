@@ -166,12 +166,20 @@ export function runUsageCommand(command: string | null = resolveAgy()): Promise<
 
 const CACHE_MS = 30_000;
 
-/** Shares one in-flight run and reuses a result for 30 s, so health and usage reads do not stack. */
+/**
+ * Shares one in-flight run and reuses a result for 30 s, so overlapping reads
+ * do not stack. `refresh` skips the cache but still joins a run in flight.
+ */
 export function createUsageReader(run: () => Promise<CliRun> = () => runUsageCommand()) {
   let cached: { at: number; usage: Usage } | null = null;
   let inFlight: Promise<Usage> | null = null;
-  return function read(now: () => number = Date.now): Promise<Usage> {
-    if (cached && now() - cached.at < CACHE_MS) return Promise.resolve(cached.usage);
+  return function read(
+    options: { refresh?: boolean; now?: () => number } = {},
+  ): Promise<Usage> {
+    const now = options.now ?? Date.now;
+    if (!options.refresh && cached && now() - cached.at < CACHE_MS) {
+      return Promise.resolve(cached.usage);
+    }
     inFlight ??= run()
       .then(parseUsageRun)
       .then((usage) => {

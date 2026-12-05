@@ -1,30 +1,31 @@
-# Google Antigravity
+# Google Antigravity usage
 
-A bb plugin that runs Google Antigravity threads through `agy acp` and shows Antigravity's weekly and 5-hour limits in bb's Provider Usage view (Settings and the sidebar card).
+A bb plugin that shows Google Antigravity's weekly and 5-hour limits in bb's Provider Usage view (Settings and the sidebar card).
 
-It registers provider `acp-antigravity`, which launches `agy acp` with the skill roots, capabilities, and service tiers that bb's provider-acp plugin uses. It also adds an `antigravity` ACP dialect with maintenance hooks.
+bb's built-in ACP providers plugin (provider-acp) runs Antigravity threads as provider `acp-antigravity` when `agy` is installed on the machine. That provider launches `agy acp` with `--dangerously-skip-permissions` in full-access mode, supports `/compact`, passes bb's instructions as Antigravity's system prompt, and lists skills from Antigravity plugins. It has no usage reader, so this plugin adds one. This plugin registers no provider. bb accepts only one plugin per provider id, so a second registration would hide the built-in provider.
 
 ## How it reads usage
 
-The dialect runs `agy -p /usage --output-format json` on the host. That is the CLI's own `/usage` command. It answers in about 3 seconds, spends no quota, and saves no conversation. Each bucket becomes one window:
+The server entry registers a `provider-usage.v1` usage source. It lists one resource for each machine that offers `acp-antigravity`, from any plugin. To read a resource, it calls `readUsage` on the plugin's host entry on that machine.
+
+The host entry runs `agy -p /usage --output-format json`. That is the CLI's own `/usage` command. It answers in about 2 to 3 seconds, spends no quota, and saves no conversation. Each bucket becomes one window:
 
 - `kind`: `weekly` or `five-hour`, from the bucket's `window`.
 - `model`: the group name without "models", such as "Gemini" or "Claude and GPT".
 - `usedPercent`: `(1 - remaining_fraction) * 100`.
 - `resetsAt`: the bucket's `reset_time`, or none when it is the Unix epoch (a window that has not started).
 
-A missing `agy` reports "not installed". A signed-out CLI reports "unauthenticated". Other failures report the CLI's error. The host caches a reading for 30 seconds and the server for 60 seconds. Provider Usage decides when to refresh, as it does for the other providers.
-
-agy prints no account email, so health checks report a successful `/usage` read as signed in, with no email.
+A missing `agy` reports "not installed". A signed-out CLI reports "unauthenticated". Other failures report the CLI's error. The host caches a reading for 30 seconds and the server for 60 seconds. A refresh skips both caches. Provider Usage decides when to refresh, as it does for the other providers.
 
 ## Files
 
-- `server.ts`: registers the provider and the usage source.
-- `host.ts`: registers the `antigravity` ACP dialect and exports the SDK's ACP provider bridge.
-- `usage.ts`: runs `agy /usage` and parses its output.
+- `server.ts`: registers the usage source.
 - `usage-source.ts`: the `provider-usage.v1` RPC contract that Provider Usage discovers.
-- `constants.ts`: the provider id, display name, and dialect id.
-- `icons/antigravity.svg`: the monochrome Antigravity mark from bb's provider-acp plugin.
+- `host.ts`: the host entry, which answers `readUsage`.
+- `host-contract.ts`: the RPC contract between the server entry and the host entry.
+- `usage.ts`: runs `agy /usage` and parses its output.
+- `constants.ts`: the provider id.
+- `icons/antigravity.svg`: the plugin icon, the monochrome Antigravity mark from provider-acp.
 - `usage.test.ts`: parser and cache tests.
 
 ## Build and install
@@ -36,4 +37,11 @@ bb plugin build .
 bb plugin install --yes path:$PWD
 ```
 
-bb refuses the provider id if an ACP custom agent named `antigravity` exists, so keep `provider-acp/custom-agents.json` free of one.
+## Check it
+
+```sh
+echo '{}' > /tmp/empty.json
+bb plugin rpc call antigravity provider-usage.v1.listResources --input-file /tmp/empty.json --json
+```
+
+`bb settings usage` does not list Antigravity, because it reads only the providers' own usage readers. The Provider Usage view reads this plugin's source.

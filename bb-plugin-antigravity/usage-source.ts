@@ -1,10 +1,12 @@
 // The usage-source contract that bb's Provider Usage view discovers through
 // `experimental_discoverRpc`. The schemas copy the ones provider-acp registers
-// for its own agents; provider-acp lists only providers it owns, so this
-// plugin registers the same contract for its Antigravity provider.
+// for its own agents. provider-acp lists only agents whose dialect can read
+// usage, and its Antigravity dialect cannot, so this plugin lists
+// `acp-antigravity` itself and reads the limits through its own host entry.
 
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { hostContract } from "./host-contract.js";
 
 const planSchema = z.object({
   id: z.string().min(1),
@@ -79,7 +81,7 @@ const windowExtras = z.object({
   model: z.string().nullable().catch(null),
 });
 
-/** Turns one provider usage reading (from `sdk.system.usageLimits`) into a resource reading. */
+/** Turns one host usage reading into a resource reading. */
 export function toResourceUsage(
   reading: Record<string, unknown> & { status: string },
   previous: ResourceUsage | undefined,
@@ -120,8 +122,14 @@ const CACHE_MS = 60_000;
 
 /** Registers one host-scoped usage resource per machine that offers this provider. */
 export function registerUsageSource(bb: BbPluginApi, providerId: string): void {
+  const hostEntry = bb.hosts.experimental_client({ contract: hostContract });
   const last = new Map<string, ResourceUsage>();
   const inFlight = new Map<string, { refresh: boolean; promise: Promise<ResourceUsage> }>();
+
+  // Any plugin's provider counts: normally provider-acp's built-in agent,
+  // which appears only on hosts where `agy` is installed.
+  const offersProvider = async (hostId: string) =>
+    (await bb.sdk.providers.list({ hostId })).find((p) => p.id === providerId);
 
   const load = async (resourceId: string, refresh: boolean): Promise<ResourceUsage> => {
     const hostId = resourceId;
@@ -136,17 +144,11 @@ export function registerUsageSource(bb: BbPluginApi, providerId: string): void {
       throw error;
     });
     if (host.status === "disconnected") return unavailable(previous, "Machine is disconnected.");
-    const providers = await bb.sdk.providers.list({ hostId, capability: "usage" });
-    if (!providers.some((p) => p.id === providerId)) {
+    if ((await offersProvider(hostId)) === undefined) {
       throw new Error("Usage resource no longer exists.");
     }
     try {
-      const readings = (await bb.sdk.system.usageLimits({ hostId, providerId, refresh })) as Record<
-        string,
-        (Record<string, unknown> & { status: string }) | undefined
-      >;
-      const reading = readings[providerId];
-      if (!reading) throw new Error("Provider returned no usage information.");
+      const reading = await hostEntry.call("readUsage", { refresh }, { hostId, timeoutMs: 45_000 });
       const result = toResourceUsage(reading, previous, Date.now());
       last.set(resourceId, result);
       return result;
@@ -175,17 +177,18 @@ export function registerUsageSource(bb: BbPluginApi, providerId: string): void {
         const hosts = await bb.sdk.hosts.list();
         const resources = (
           await Promise.all(
-            hosts.map(async (host) => {
-              const providers = await bb.sdk.providers.list({ hostId: host.id, capability: "usage" });
-              return providers
-                .filter((p) => p.id === providerId)
-                .map((p) => ({
-                  id: host.id,
+            hosts.map(async (h) => {
+              const provider = await offersProvider(h.id).catch(() => undefined);
+              if (provider === undefined) return [];
+              return [
+                {
+                  id: h.id,
                   accountKey: null,
-                  providerId: p.id,
-                  label: p.displayName,
-                  scope: { kind: "host" as const, hostId: host.id, hostName: host.name },
-                }));
+                  providerId: provider.id,
+                  label: provider.displayName,
+                  scope: { kind: "host" as const, hostId: h.id, hostName: h.name },
+                },
+              ];
             }),
           )
         ).flat();
