@@ -35,10 +35,6 @@
     "source": "builtin:composer",
     "enabled": true
   },
-  "bb--connect-next": {
-    "source": "builtin:connect-next",
-    "enabled": false
-  },
   "bb--git": {
     "source": "builtin:git",
     "enabled": true
