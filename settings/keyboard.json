@@ -10,5 +10,34 @@
       "shift": false
     },
     "platform": "mac"
+  },
+  {
+    "command": "panel.toggle",
+    "shortcut": {
+      "key": "l",
+      "mod": true,
+      "meta": false,
+      "control": false,
+      "alt": false,
+      "shift": false
+    },
+    "platform": "mac"
+  },
+  {
+    "command": "sidebar.toggle",
+    "shortcut": {
+      "key": "b",
+      "mod": true,
+      "meta": false,
+      "control": false,
+      "alt": false,
+      "shift": false
+    },
+    "platform": "mac"
+  },
+  {
+    "command": "browser.focusLocation",
+    "shortcut": null,
+    "platform": "mac"
   }
 ]
