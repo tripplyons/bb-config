@@ -2,7 +2,7 @@
 
 A bb plugin that runs Google Antigravity threads through `agy acp` and shows Antigravity's weekly and 5-hour limits in bb's Provider Usage view (Settings and the sidebar card).
 
-It registers provider `acp-antigravity`. That is the id the old ACP custom agent used, so older threads keep a working provider. The provider declaration copies what bb's provider-acp plugin builds for a custom agent: the same launch command, skill roots, capabilities, and service tiers. It also adds an `antigravity` ACP dialect with maintenance hooks.
+It registers provider `acp-antigravity`, which launches `agy acp` with the skill roots, capabilities, and service tiers that bb's provider-acp plugin uses. It also adds an `antigravity` ACP dialect with maintenance hooks.
 
 ## How it reads usage
 
@@ -36,4 +36,4 @@ bb plugin build .
 bb plugin install --yes path:$PWD
 ```
 
-Remove the `antigravity` entry from `provider-acp/custom-agents.json` before you install, or bb refuses the duplicate provider id.
+bb refuses the provider id if an ACP custom agent named `antigravity` exists, so keep `provider-acp/custom-agents.json` free of one.

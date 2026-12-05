@@ -1,5 +1,4 @@
-// Layout and graph building, ported from the thread graph in
-// https://github.com/tripplyons/t3code (apps/web/src/components/ThreadGraph.logic.ts).
+// Layout and graph building for the thread graph.
 
 /** The fields of a bb thread the graph reads. */
 export interface GraphThread {

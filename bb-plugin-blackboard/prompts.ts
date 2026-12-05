@@ -1,7 +1,4 @@
-// Role instructions, briefs, and board renderers. The planner and worker
-// doctrine adapts ARTEX (github.com/BaaRai/ARTEX, agent/planner.go and
-// agent/worker.go) to general work. Criteria, cycles, reviewer verdicts,
-// write scopes, and worktree patches follow the bb-altex skill.
+// Role instructions, briefs, and board renderers.
 
 import {
   type Board,
@@ -235,7 +232,7 @@ function reviewBlock(board: Board, review: BoardNode): string[] {
 
 /**
  * The situation an agent reads at each wake. Settled work older than the
- * newest ten intents folds into counts (ARTEX's cold-node folding); facts
+ * newest ten intents folds into counts; facts
  * page through `blackboard_facts`.
  */
 export function renderOverview(

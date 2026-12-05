@@ -1,6 +1,6 @@
 # Thread Graph
 
-A bb plugin that draws every active thread as a force-directed graph. It is a port of the thread graph in [tripplyons/t3code](https://github.com/tripplyons/t3code).
+A bb plugin that draws every active thread as a force-directed graph.
 
 - Each thread is a card. A child thread links to its parent.
 - A child thread shows only while it works: a turn or background agent runs, or it waits on you. An idle child stays only when a working thread descends from it.

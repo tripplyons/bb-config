@@ -1,5 +1,5 @@
 // Thread Graph: a bb page that draws every active thread as a force-directed
-// graph. Ported from the thread graph in https://github.com/tripplyons/t3code.
+// graph.
 import {
   definePluginApp,
   experimental_useSidebarThreads as useSidebarThreads,

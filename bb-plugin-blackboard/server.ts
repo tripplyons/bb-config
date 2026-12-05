@@ -4,9 +4,7 @@
 // own worktrees; the plugin moves their work into the planner's checkout as
 // patches, and a fresh reviewer judges each cycle against the goals.
 // Finished runs leave evidence-backed lessons that later runs in the same
-// project see once the user adopts them. The workflow follows ARTEX
-// (github.com/BaaRai/ARTEX) without its security-testing parts, and the
-// bb-altex skill for criteria, cycles, reviews, and patches.
+// project see once the user adopts them.
 //
 // This file wires one plugin instance together. The runtime context in
 // runtime.ts carries the board, the settings, and every module's functions.

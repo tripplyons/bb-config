@@ -3,13 +3,6 @@
 A bb plugin for goal-driven work by one planner thread, up to 16 worker
 threads at once, and up to a few reviewer threads per cycle. All of them read
 and write one shared board.
-The design adapts [ARTEX](https://github.com/BaaRai/ARTEX), a
-penetration-testing agent, to general work. It keeps ARTEX's ways to record
-knowledge, pass information, and judge goals, and drops the security parts.
-From the `bb-altex` skill it takes acceptance criteria, worktrees joined by
-patches, write scopes, cycles, and the reviewer. From
-[pi-intercom](https://pi.dev/packages/pi-intercom) it takes direct questions,
-urgent updates, handovers, and worker-to-worker messages.
 
 ## The board
 
@@ -198,8 +191,10 @@ lists, adopts, or retires lessons with `blackboard_lessons`, only when you ask.
 The tab reads the board through the plugin's `board` RPC method. Each board
 write invalidates that read, so the tab updates while the run works.
 
-## Ideas taken from ARTEX
+## Planning rules
 
+- Goals are acceptance criteria. The starting agent drafts them from a
+  one-sentence task, and the user changes them through the planner.
 - The planner dispatches only for directions that no live intent covers, and
   the board refuses a duplicate of a live intent.
 - The planner must keep work moving: one nudge per board state arrives when
@@ -216,40 +211,6 @@ write invalidates that read, so the tab updates while the run works.
   runs.
 - Intents queue until a worker slot is free and their dependencies finish.
   An optional deadline stops the planner from queuing new intents after it passes.
-
-## Ideas taken from pi-intercom
-
-[pi-intercom](https://pi.dev/packages/pi-intercom) sends direct messages
-between Pi sessions. Blackboard keeps the board as the shared record and adds
-these message paths on top of it:
-
-- **Ask the planner** (`need_decision`). `blackboard_ask_planner` sends a
-  question the planner can decide from the plan and the board. The plugin
-  tells the planner at once, with the `blackboard_answer` call that replies.
-  `blackboard_ask_user` works the same way and stays for decisions only the
-  user can make. The worker ends its turn and resumes on the answer. It does
-  not block inside the tool call, because that would hold a provider turn open
-  for as long as the answer takes.
-- **Urgent hint** (`progress_update`). A worker hint with `urgent: true` wakes
-  the planner now, while the worker keeps working. An intent gets three.
-- **Handover**. A worker that finishes blocked or exhausted records the next
-  task, the state of the work, its decisions, the approaches it ruled out, and
-  the open questions. An intent dispatched with `continues: [id]` gets that
-  handover in its brief, and the saved partial patch in its worktree. An
-  intent the plugin ended has no handover, so the brief carries its report.
-- **Question reminder** (ask timeout). A question open for 10 minutes sends
-  the planner one reminder. The setting changes the time, and 0 turns it off.
-  The clock survives a plugin reload.
-- **Worker messages** (`send`). `blackboard_message` sends a note to the worker
-  of another running intent and records it on the board, where the planner
-  reads it. It is send-only: a blocking ask between two workers could leave
-  both waiting on each other. A message is a report, not an instruction, and
-  only the planner changes an intent. An intent gets ten.
-
-## Ideas taken from bb-altex
-
-- Goals are acceptance criteria. The starting agent drafts them from a
-  one-sentence task, and the user changes them through the planner.
 - Check intents are limited by mode, and a title that starts with Verify,
   Check, Validate, or Audit counts as a check.
 - Concurrent intents must have disjoint `writes`, depend on each other, or
@@ -257,6 +218,33 @@ these message paths on top of it:
 - Worker models rotate across intents, and the reviewer has its own model.
 - A run completes only after a complete review with no intent, fix, goal,
   constraint, or user hint recorded after it.
+
+## Messages between agents
+
+The board is the shared record. These message paths sit on top of it:
+
+- **Ask the planner**. `blackboard_ask_planner` sends a
+  question the planner can decide from the plan and the board. The plugin
+  tells the planner at once, with the `blackboard_answer` call that replies.
+  `blackboard_ask_user` works the same way and stays for decisions only the
+  user can make. The worker ends its turn and resumes on the answer. It does
+  not block inside the tool call, because that would hold a provider turn open
+  for as long as the answer takes.
+- **Urgent hint**. A worker hint with `urgent: true` wakes
+  the planner now, while the worker keeps working. An intent gets three.
+- **Handover**. A worker that finishes blocked or exhausted records the next
+  task, the state of the work, its decisions, the approaches it ruled out, and
+  the open questions. An intent dispatched with `continues: [id]` gets that
+  handover in its brief, and the saved partial patch in its worktree. An
+  intent the plugin ended has no handover, so the brief carries its report.
+- **Question reminder**. A question open for 10 minutes sends
+  the planner one reminder. The setting changes the time, and 0 turns it off.
+  The clock survives a plugin reload.
+- **Worker messages**. `blackboard_message` sends a note to the worker
+  of another running intent and records it on the board, where the planner
+  reads it. It is send-only: a blocking ask between two workers could leave
+  both waiting on each other. A message is a report, not an instruction, and
+  only the planner changes an intent. An intent gets ten.
 
 ## Files
 

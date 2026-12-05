@@ -3,8 +3,8 @@
 set -eu
 cd "$(dirname "$0")"
 
-# ACP custom agents. Set these before plugins load, so a plugin can take over
-# a provider id that a removed custom agent used to hold.
+# ACP custom agents. Set these before plugins load, because a custom agent and
+# a plugin cannot register the same provider id.
 agents=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' provider-acp/custom-agents.json)
 bb plugin config provider-acp set customAgents "$agents"
 

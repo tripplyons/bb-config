@@ -1,10 +1,9 @@
 // Registers Google Antigravity as an ACP provider and as a Provider Usage source.
 //
-// The declaration matches what bb's provider-acp plugin builds for a custom
-// agent (`agy acp`, the same skill roots, capabilities, and service tiers), so
-// threads behave as they did under the custom agent. What it adds is the
-// "antigravity" ACP dialect from host.ts, whose maintenance hooks report
-// sign-in state and quota.
+// The declaration launches `agy acp` with the skill roots, capabilities, and
+// service tiers that bb's provider-acp plugin uses. It adds the "antigravity"
+// ACP dialect from host.ts, whose maintenance hooks report sign-in state and
+// quota.
 
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { ACP_DIALECT_ID, DISPLAY_NAME, PROVIDER_ID } from "./constants.js";

@@ -135,7 +135,7 @@ export const FINISHED_RUN: readonly RunStatus[] = ["complete", "blocked", "cance
  */
 export type WorkspaceMode = "pending" | "shared" | "worktree";
 
-/** How many check intents a cycle may have, as in Altex. */
+/** How many check intents a cycle may have. */
 export type CheckMode = "review" | "once" | "thorough";
 
 /** A provider and model for a worker or the reviewer. Null fields inherit. */
@@ -1720,7 +1720,7 @@ export class Board {
 
   /**
    * Opens a review of the current cycle. Needs goals, no worker running or
-   * waiting, and no unmerged patch. Queued intents are skipped, as in Altex.
+   * waiting, and no unmerged patch. Queued intents are skipped.
    * The goals are split in order among at most `parts` reviewers.
    */
   startReview(runId: string, note: string | null, origin: string, parts = 1): { reviews: BoardNode[]; skipped: number[] } {
@@ -1768,7 +1768,7 @@ export class Board {
   }
 
   /**
-   * Records a reviewer's verdict with Altex's rules: one check per goal of
+   * Records a reviewer's verdict with these rules: one check per goal of
    * its part in goal order, complete only when every check passes, a
    * behavior check passes only on a command that exited 0, and sources are
    * finished intents of the current cycle. Each passing check becomes an

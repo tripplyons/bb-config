@@ -1,6 +1,6 @@
 // Moves work between the project checkout and the workers' worktrees as
-// patches, without commits, following bb-altex's patch.mjs. Every call is
-// async so a long git or smoke command never blocks the bb server.
+// patches, without commits. Every call is async so a long git or smoke
+// command never blocks the bb server.
 //
 // - snapshot: the checkout's difference from the baseline commit, untracked
 //   files included, built with a temporary index so the user's index stays

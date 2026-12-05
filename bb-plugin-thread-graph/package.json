@@ -46,7 +46,7 @@
     "tailwind-merge": "^3.7.0",
     "vaul": "^1.1.2"
   },
-  "description": "A force-directed graph of every active bb thread, ported from the t3code fork's thread graph.",
+  "description": "A force-directed graph of every active bb thread.",
   "scripts": {
     "typecheck": "tsc",
     "test": "node --test graph-logic.test.ts ../shared/thread-preview/preview-text.test.ts",

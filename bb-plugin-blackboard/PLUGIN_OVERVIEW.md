@@ -54,12 +54,6 @@ tells the planner when they finish, so several results cost it one turn. The
 plugin starts queued intents as dependencies finish and slots free up. The checkout must be on the bb server's machine. It needs no
 account, API key, or external service.
 
-The workflow follows the planner, worker, and knowledge-graph design of
-[ARTEX](https://github.com/BaaRai/ARTEX), applied to general work, with the
-criteria, worktree, and review flow of the `bb-altex` skill. The ask, urgent
-hint, handover, and worker message paths adapt
-[pi-intercom](https://pi.dev/packages/pi-intercom).
-
 ## For agents
 
 The bundled `blackboard` skill tells an agent how to prepare and start a run,

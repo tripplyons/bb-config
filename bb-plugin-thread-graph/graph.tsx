@@ -1,5 +1,4 @@
-// The thread graph canvas, ported from the thread graph in
-// https://github.com/tripplyons/t3code (apps/web/src/components/ThreadGraph.tsx).
+// The thread graph canvas.
 //
 // Every thread is a card in a force-directed graph: child threads branch out
 // from their parent and threads of one project settle near each other. Drag
