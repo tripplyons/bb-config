@@ -59,6 +59,10 @@
     "source": "builtin:provider-usage",
     "enabled": true
   },
+  "bb--server-switcher": {
+    "source": "builtin:server-switcher",
+    "enabled": false
+  },
   "bb--storage-retention": {
     "source": "builtin:storage-retention",
     "enabled": false
