@@ -68,6 +68,8 @@ Then install the Antigravity CLI with `brew install --cask antigravity-cli` and 
   - `concurrency.json`: the overall thread limit (`null` means unlimited) and per-host overrides keyed by host id. A host not listed uses the automatic limit, one thread per processor.
 - `provider-acp/custom-agents.json`: the `customAgents` setting of the ACP providers plugin. Each entry becomes provider `acp-<id>`. It is empty.
 - `theme/tripp/theme.css`: the app theme. It sets a 20px base font and darker colors for light and dark mode.
+- `skills/ask-me/SKILL.md`: activates only when invoked by name, as `$ask-me`. It researches first, then asks questions until the task's intent is clear, before it produces the result.
+- `skills/bro/SKILL.md`: activates only when invoked by name, as `$bro`. It restates the last reply in plain language and keeps that style until told to stop.
 - `skills/skill-distill/SKILL.md`: distills a successful bb reference thread into a reusable skill for a chosen student model. It runs a no-skill baseline and parallel child-thread trials, iterates on the first divergence, and waits for user acceptance.
 - `export.sh`: copies the current plugin list and settings from bb into this repo.
 - `apply.sh`: writes this repo's config into bb, as described above.
