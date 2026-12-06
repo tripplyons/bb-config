@@ -24,11 +24,17 @@
   },
   "blackboard": {
     "parallel": 3,
+    "reviewParts": 3,
+    "mergeGate": true,
+    "wakeWindowSeconds": 20,
+    "mergeBatch": 8,
+    "stallMinutes": 30,
     "checks": "once",
     "review": true,
     "workerVisibility": "visible",
     "lessons": "adopted",
-    "stallNudge": true
+    "stallNudge": true,
+    "questionReminderMinutes": 10
   },
   "connect": {
     "remoteAccess": true,
@@ -56,6 +62,7 @@
     "mobileEnabled": true,
     "webEnabled": true,
     "desktopEnabled": true,
+    "activeDeviceFirst": false,
     "defaultLevel": "all",
     "childLevel": "input-only",
     "expoPushUrl": "https://exp.host/--/api/v2/push/send"

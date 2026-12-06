@@ -3,11 +3,19 @@
   "steerActiveThreadOnEnter": true,
   "terminalCopyOnSelect": true,
   "confirmThreadArchive": true,
+  "confirmDesktopQuit": true,
   "showDiagnosticEvents": false,
   "keepHistoryAfterContextClear": false,
   "summarizeShellCommands": true,
   "resumeThreadsAfterRestart": false,
-  "providerOrder": [],
+  "providerOrder": [
+    "codex",
+    "claude-code",
+    "acp-antigravity",
+    "acp-opencode",
+    "pi",
+    "acp-grok"
+  ],
   "defaultProviderId": null,
   "providerCompletedTurnDisplay": {},
   "streamerMode": false,
@@ -17,7 +25,8 @@
   "idleProviderSessionTimeoutMinutes": 30,
   "machineServerUrl": null,
   "machineGitCredentialsEnabled": true,
-  "defaultMachineAccess": null,
+  "serverAccessOrder": [],
+  "localNetworkEnabled": false,
   "earlyAdopter": false,
   "showUnhandledProviderEvents": false
 }
