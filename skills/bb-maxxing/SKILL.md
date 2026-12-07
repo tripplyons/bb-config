@@ -169,7 +169,9 @@ workers whose state is unclear.
   knows whom a change affects. When a new worker consumes something an active worker provides,
   tell both via `bb thread tell --mode steer`.
 - On each worker wakeup, update `roster.json` and `workers/<id>.json`, inspect peer handoffs in
-  `workers/*.json`, and dispatch the next ready work in the same turn.
+  `workers/*.json`, and dispatch the next ready work in the same turn. If progress depends mostly
+  on one worker or task, look for pieces another worker can implement or verify independently.
+  Prefer a split when it helps, within `N` and with fresh reviewers and checkers as in section 5.
 - When a worker blocks on an interaction, inspect it with
   `bb thread interactions list <id> --json` and `bb thread interactions show <interactionId> <id> --json`.
   Resolve routine in-scope approvals or questions with `bb thread interactions approve|answer|respond`
@@ -192,8 +194,9 @@ Give every worker its `id`, role, goal, scope, owned paths, absolute `runDir`, a
   get live peer `threadId`s, statuses, and owned files, including peers started in the same batch.
 - Communicate directly with active peers via
   `bb thread tell <peerThreadId> --mode steer --message-file -` (using a quoted heredoc `<<'EOF'`
-  for multi-line messages) for interfaces, contracts, questions, subtask trades, and file ownership
-  changes. Do not route peer coordination through the orchestrator. If `--json` reports
+  for multi-line messages) to ask questions and agree on interfaces and file ownership. As you
+  learn more, you can split or trade work directly. Routine handoffs need no orchestrator approval.
+  If `--json` reports
   `delivery: "queued"` (because the peer is starting or mid-interaction), do not resend.
 - Message only peers whose status is `active`. Never `bb thread tell` a `done`, `failed`,
   `stopped`, or `archived` peer (that can restart an idle peer or error); read its
@@ -212,7 +215,7 @@ Give every worker its `id`, role, goal, scope, owned paths, absolute `runDir`, a
   need from the peer, if anything. Do not wait idle for a reply; continue with work that does not
   depend on it. If a finding affects a `done` peer's merged work, report it to the orchestrator.
 - Never edit a file owned by another active worker without agreement over `bb thread tell`. After
-  any subtask trade or file ownership transfer, both peers update their own `workers/<id>.json`
+  any split, trade, or file ownership transfer, both peers update their own `workers/<id>.json`
   (`scope`, `files`, `notes`) immediately.
 - Report back to the orchestrator in your final response (BB delivers it automatically via
   `--parent-notifications auto`) only when your assignment finishes or hits an unresolvable peer
