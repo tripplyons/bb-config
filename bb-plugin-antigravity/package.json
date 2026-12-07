@@ -2,14 +2,14 @@
   "name": "bb-plugin-antigravity",
   "version": "0.2.0",
   "type": "module",
-  "description": "Shows Google Antigravity's weekly and 5-hour limits in bb's Provider Usage.",
+  "description": "Shows Google Antigravity's weekly and 5-hour limits in bb's Provider Usage and auto-compacts idle Antigravity threads.",
   "engines": {
     "bb": ">=0.51",
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Google Antigravity usage",
-    "description": "Shows Google Antigravity's weekly and 5-hour limits in Provider Usage. bb's built-in ACP providers plugin runs the threads.",
+    "name": "Google Antigravity",
+    "description": "Shows Google Antigravity's weekly and 5-hour limits in Provider Usage and auto-compacts idle Antigravity threads at a configurable token threshold. bb's built-in ACP providers plugin runs the threads.",
     "branding": {
       "icon": "./icons/antigravity.svg"
     },

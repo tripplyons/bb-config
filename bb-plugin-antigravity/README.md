@@ -1,8 +1,12 @@
-# Google Antigravity usage
+# Google Antigravity
 
-A bb plugin that shows Google Antigravity's weekly and 5-hour limits in bb's Provider Usage view (Settings and the sidebar card).
+A bb plugin that shows Google Antigravity's weekly and 5-hour limits in bb's Provider Usage view (Settings and the sidebar card) and auto-compacts idle Antigravity threads at a configurable token threshold.
 
-bb's built-in ACP providers plugin (provider-acp) runs Antigravity threads as provider `acp-antigravity` when `agy` is installed on the machine. That provider launches `agy acp` with `--dangerously-skip-permissions` in full-access mode, supports `/compact`, passes bb's instructions as Antigravity's system prompt, and lists skills from Antigravity plugins. It has no usage reader, so this plugin adds one. This plugin registers no provider. bb accepts only one plugin per provider id, so a second registration would hide the built-in provider.
+bb's built-in ACP providers plugin (provider-acp) runs Antigravity threads as provider `acp-antigravity` when `agy` is installed on the machine. That provider launches `agy acp` with `--dangerously-skip-permissions` in full-access mode, supports `/compact`, passes bb's instructions as Antigravity's system prompt, and lists skills from Antigravity plugins. It has no usage reader, and `agy acp` ignores `AGY_CLI_AUTO_COMPACT_OVERRIDE`, so this plugin adds both usage reporting and between-turn auto-compaction. This plugin registers no provider. bb accepts only one plugin per provider id, so a second registration would hide the built-in provider.
+
+## Auto-compaction
+
+The plugin defines one setting, `autoCompactTokens`, defaulting to `200000` (set to `0` to disable). When an `acp-antigravity` thread transitions to `idle` with no queued messages or active background agents, the server entry reads `bb.sdk.threads.context()` and calls `bb.sdk.threads.compact()` if `usedTokens >= autoCompactTokens`. It ignores the `thread.idle` event emitted when that compaction finishes so a thread that remains above the threshold does not loop.
 
 ## How it reads usage
 
@@ -19,7 +23,9 @@ A missing `agy` reports "not installed". A signed-out CLI reports "unauthenticat
 
 ## Files
 
-- `server.ts`: registers the usage source.
+- `server.ts`: registers the usage source and auto-compaction handler.
+- `auto-compact.ts`: defines `autoCompactTokens` (default `200000`) and compacts idle `acp-antigravity` threads above that threshold.
+- `auto-compact.test.ts`: threshold, filtering, and loop-guard tests.
 - `usage-source.ts`: the `provider-usage.v1` RPC contract that Provider Usage discovers.
 - `host.ts`: the host entry, which answers `readUsage`.
 - `host-contract.ts`: the RPC contract between the server entry and the host entry.
