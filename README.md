@@ -72,5 +72,6 @@ Then install the Antigravity CLI with `brew install --cask antigravity-cli` and 
 - `skills/bb-maxxing/SKILL.md`: runs a two-layer bb swarm with one persistent orchestrator thread between the root thread and parallel workers that coordinate directly over `bb thread tell`.
 - `skills/bro/SKILL.md`: activates only when invoked by name, as `$bro`. It restates the last reply in plain language and keeps that style until told to stop.
 - `skills/skill-distill/SKILL.md`: distills a successful bb reference thread into a reusable skill for a chosen student model. It runs a no-skill baseline and parallel child-thread trials, iterates on the first divergence, and waits for user acceptance.
+- `skills/zoom-out/SKILL.md`: activates only when invoked by name, as `$zoom-out`. It rereads the user's prompts about a project to find the real intent, questions the big decisions, simplifies the project, and proves the result works.
 - `export.sh`: copies the current plugin list and settings from bb into this repo.
 - `apply.sh`: writes this repo's config into bb, as described above.
