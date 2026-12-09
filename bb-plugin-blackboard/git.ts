@@ -199,7 +199,11 @@ export async function collect(worktree: string, root: string, basePatch: Buffer 
   const untracked = (await git(worktree, ["ls-files", "--others", "--exclude-standard", "-z"])).toString().split("\0").filter(Boolean);
   const rejects = untracked.filter((p) => p.endsWith(".rej") || p.endsWith(".orig"));
   if (stagedOutsideBase.length || rejects.length) return { patch: null, files: [], stagedOutsideBase, rejects };
-  await git(worktree, ["add", "-N", "."]);
+  // Mark untracked files with intent-to-add so `git diff` shows them. Plain
+  // `git add -N .` also drops the index entry of a staged file the worker
+  // deleted, and then the deletion vanishes from the diff. `--ignore-removal`
+  // keeps that entry, so a deleted base file shows as a deletion.
+  await git(worktree, ["add", "-N", "--ignore-removal", "."]);
   const patch = await git(worktree, ["diff", "--binary"]);
   if (!patch.length) return { patch: null, files: [], stagedOutsideBase, rejects };
   return { patch, files: await patchPaths(root, patch), stagedOutsideBase, rejects };
