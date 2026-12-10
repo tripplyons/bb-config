@@ -75,8 +75,12 @@ const TRUNK_OFFSET_REM = 0.875;
 const TITLE_CENTER_REM = 0.875;
 /** Radius of the curve that joins a trunk to a row. It equals the gutter part of the arm. */
 const ELBOW_RADIUS_REM = TREE_STEP_REM - TRUNK_OFFSET_REM;
-/** How far the arm runs into a row that has no chevron, to stop short of its content. */
-const LEAF_ARM_REM = 1.125;
+/**
+ * Width of the slot that a nested row without a chevron keeps left of its highlight box: the
+ * chevron (size-4 = 1rem) plus the gap after it (gap-1 = 0.25rem). Its title lines up with
+ * the titles of sibling rows that have a chevron. The arm runs across the slot.
+ */
+const LEAF_SLOT_REM = 1.25;
 /** The vertical gap between rows (gap-0.5), which lines must bridge. */
 const ROW_GAP_REM = 0.125;
 const TREE_LINE_BG = "bg-muted-foreground/40";
@@ -302,9 +306,29 @@ const ThreadRow = memo(function ThreadRow({
           </div>
         ) : null}
 
+        {visualDepth > 0 && !hasChildren ? (
+          // Every connector ends at the left edge of a row's highlight box. A row with a
+          // chevron starts its box at the gutter. A row without one starts it after this
+          // slot, so the arm that crosses the slot never enters the box.
+          <span
+            aria-hidden="true"
+            data-tree-spacer=""
+            style={{ width: `${LEAF_SLOT_REM}rem` }}
+            className="pointer-events-none relative shrink-0 self-stretch select-none"
+          >
+            <span
+              data-tree-line="leaf-arm"
+              style={{ top: `${TITLE_CENTER_REM}rem` }}
+              className={cn("absolute inset-x-0 h-px", TREE_LINE_BG)}
+            />
+          </span>
+        ) : null}
+
         <div
           className={cn(
             "group/row relative flex min-h-7 min-w-0 flex-1 gap-1 rounded-md pl-1.5 pr-1 text-sm transition-colors",
+            // Keyboard focus on the thread link rings the whole box.
+            "has-[a:focus-visible]:ring-1 has-[a:focus-visible]:ring-ring has-[a:focus-visible]:ring-inset",
             preview ? "items-start" : "items-center",
             highlighted
               ? "bg-accent font-medium text-accent-foreground"
@@ -323,19 +347,6 @@ const ThreadRow = memo(function ThreadRow({
                 TREE_LINE_BG,
               )}
             />
-          ) : null}
-          {visualDepth > 0 && !hasChildren ? (
-            <>
-              {/* Continues the elbow's arm across the empty chevron slot. */}
-              <span
-                aria-hidden="true"
-                data-tree-line="leaf-arm"
-                style={{ top: `${TITLE_CENTER_REM}rem`, width: `${LEAF_ARM_REM}rem` }}
-                className={cn("pointer-events-none absolute left-0 h-px", TREE_LINE_BG)}
-              />
-              {/* Reserves the chevron slot, so titles line up with sibling rows that have one. */}
-              <span aria-hidden="true" data-tree-spacer="" className="size-4 shrink-0" />
-            </>
           ) : null}
         {hasChildren ? (
           <button
@@ -396,7 +407,7 @@ const ThreadRow = memo(function ThreadRow({
             {...split.splitProps}
             onClick={handleAnchorClick}
             className={cn(
-              "flex min-w-0 flex-1 gap-1.5 py-1 pr-1 text-inherit no-underline outline-none focus-visible:underline",
+              "flex min-w-0 flex-1 gap-1.5 py-1 pr-1 text-inherit no-underline outline-none",
               preview ? "items-start" : "items-center",
             )}
           >
