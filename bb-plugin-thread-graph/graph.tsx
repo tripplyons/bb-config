@@ -116,12 +116,12 @@ const ThreadGraphCard = memo(function ThreadGraphCard(props: {
       onClick={() => props.onOpen(agent ? item.parentThreadId : item.id)}
       // The canvas colour behind the text hides the edges that pass under a card.
       className={cn(
-        "absolute top-0 left-0 flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded-lg border bg-background px-2 py-1.5 text-center outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "absolute top-0 left-0 flex cursor-pointer flex-col items-start justify-start gap-0.5 rounded-lg border bg-background px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         // Every card has the same solid gray border.
         "border-border",
       )}
     >
-      <span className="flex max-w-full shrink-0 items-center justify-center gap-1.5">
+      <span className="flex w-full shrink-0 items-center gap-1.5">
         {agent ? (
           <span className="flex shrink-0 items-center text-muted-foreground" aria-label="Running subagent">
             <Icon name="Bot" className="size-3.5" />
@@ -149,7 +149,7 @@ const ThreadGraphCard = memo(function ThreadGraphCard(props: {
         <span
           className={cn(
             // pre-line keeps the breaks plainPreviewText puts between reasoning headings.
-            "line-clamp-3 max-w-full shrink-0 break-words whitespace-pre-line text-muted-foreground group-data-[zoom=far]/graph:hidden",
+            "line-clamp-3 w-full shrink-0 break-words whitespace-pre-line text-left text-muted-foreground group-data-[zoom=far]/graph:hidden",
             root ? "text-xs leading-4" : "text-[0.6875rem] leading-4",
           )}
         >
