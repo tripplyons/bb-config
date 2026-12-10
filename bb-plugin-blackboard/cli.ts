@@ -1,11 +1,11 @@
 // The `bb blackboard` CLI.
 
-import { BoardError, COUNTED_INTENT, FINISHED_RUN, type LessonStatus, LIVE_INTENT, oneLine, reviewGroup, type Run } from "./board.js";
+import { BoardError, COUNTED_INTENT, describeTarget, FINISHED_RUN, type LessonStatus, LIVE_INTENT, oneLine, reviewGroup, type Run } from "./board.js";
 import { cliCommand, defineCli, PluginCliError } from "@get-bb/plugin-sdk";
 import * as git from "./git.js";
 import { span, table, tokenCount } from "./format.js";
 import { renderNode, renderOverview } from "./prompts.js";
-import { MAX_PARALLEL, startSchema } from "./schemas.js";
+import { MAX_PARALLEL, modelsSchema, startSchema } from "./schemas.js";
 import { archiveReport } from "./runs.js";
 import type { Runtime } from "./runtime.js";
 
@@ -283,6 +283,36 @@ export function registerCli(rt: Runtime): void {
               if (!c) return out("That constraint already exists.");
               await rt.notifyPlanner(run, `[Blackboard] The user added constraint #${c.id} (${type}): ${c.summary}. Steer any running worker it affects.`);
               return out(`Constraint #${c.id} added; the planner was told.`);
+            });
+          },
+        }),
+        models: cliCommand({
+          summary: "Print a run's worker and reviewer models, or change them for threads that start later",
+          positionals: [{ name: "run", description: "Run id", required: true }],
+          options: {
+            "worker-provider": { type: "string", description: "Provider id for workers" },
+            "worker-model": { type: "string", description: "Model id for workers" },
+            "worker-reasoning": { type: "string", description: "Reasoning level for workers" },
+            "reviewer-provider": { type: "string", description: "Provider id for the reviewer" },
+            "reviewer-model": { type: "string", description: "Model id for the reviewer" },
+            "reviewer-reasoning": { type: "string", description: "Reasoning level for the reviewer" },
+          },
+          async run(input) {
+            return wrap(async () => {
+              const run = cliRun(input.positionals.run);
+              const o = input.options;
+              const target = (provider?: string, model?: string, reasoningLevel?: string) =>
+                provider || model || reasoningLevel ? { provider, model, reasoningLevel } : undefined;
+              const worker = target(o["worker-provider"], o["worker-model"], o["worker-reasoning"]);
+              const reviewer = target(o["reviewer-provider"], o["reviewer-model"], o["reviewer-reasoning"]);
+              if (!worker && !reviewer) {
+                return out(`Workers: ${run.settings.workers.map(describeTarget).join("; ")}\nReviewer: ${describeTarget(run.settings.reviewer)}`);
+              }
+              const change = modelsSchema.parse({ ...(worker ? { workers: [worker] } : {}), ...(reviewer ? { reviewer } : {}) });
+              const { run: next, lines } = rt.setModels(run.id, change);
+              const cliLines = lines.filter((line) => !line.includes("blackboard_stop_intent"));
+              await rt.notifyPlanner(next, `[Blackboard] The user changed the run's models.\n${lines.join("\n")}`);
+              return out([...cliLines, "The planner was told."].join("\n"));
             });
           },
         }),

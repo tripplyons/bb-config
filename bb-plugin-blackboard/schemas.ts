@@ -17,6 +17,7 @@ export const PLANNER_TOOLS = [
   "blackboard_set_goals",
   "blackboard_set_constraints",
   "blackboard_set_context",
+  "blackboard_set_models",
   "blackboard_dispatch",
   "blackboard_prove_goal",
   "blackboard_todo",
@@ -51,7 +52,7 @@ export const metadataSchema = z.object({
   reviewId: z.number().int().positive().optional(),
 });
 
-const targetSchema = z.object({
+export const targetSchema = z.object({
   provider: z.string().min(1).optional().describe("Provider id from `bb provider list`. Defaults to the planner's provider."),
   model: z.string().min(1).optional().describe("Model id from `bb provider models <provider>`."),
   reasoningLevel: z.string().min(1).optional(),
@@ -68,6 +69,34 @@ export function toTarget(input: z.infer<typeof targetSchema> | undefined): Targe
     sessionOptions: input?.sessionOptions ?? null,
   };
 }
+
+/**
+ * A changed target for a run that already started. Fields the change omits
+ * keep the current value, except that a change of provider drops the old
+ * provider's model, reasoning level, service tier, and session options.
+ */
+export function mergeTarget(base: Target, input: z.infer<typeof targetSchema>): Target {
+  const next = toTarget(input);
+  if (input.provider && input.provider !== base.provider) return next;
+  return {
+    provider: base.provider,
+    model: next.model ?? base.model,
+    reasoningLevel: next.reasoningLevel ?? base.reasoningLevel,
+    serviceTier: next.serviceTier ?? base.serviceTier,
+    sessionOptions: next.sessionOptions ?? base.sessionOptions,
+  };
+}
+
+export const modelsSchema = z.object({
+  workers: z
+    .array(targetSchema)
+    .min(1)
+    .max(8)
+    .optional()
+    .describe("The new worker models, replacing the whole list. Intents rotate through them. A field you omit keeps the value of the worker model at the same position, or of the first one."),
+  reviewer: targetSchema.optional().describe("The new reviewer model. A field you omit keeps its current value."),
+});
+export type ModelsInput = z.infer<typeof modelsSchema>;
 
 /** The most workers a run may have at once. */
 export const MAX_PARALLEL = 16;

@@ -5,7 +5,7 @@ import { BoardError, LIVE_INTENT, oneLine } from "./board.js";
 import { span } from "./format.js";
 import * as git from "./git.js";
 import { reviewerBrief } from "./prompts.js";
-import { intentSchema, lessonSchema } from "./schemas.js";
+import { intentSchema, lessonSchema, modelsSchema } from "./schemas.js";
 import { pausedUntil } from "./dispatch.js";
 import { message, REVIEW } from "./shared.js";
 import { targetArgs } from "./workspace.js";
@@ -75,6 +75,18 @@ export function registerPlannerTools(rt: Runtime): void {
       const run = await rt.requirePlanner(ctx.threadId);
       board.updateRun(run.id, { context: params.context.trim() || null });
       return params.context.trim() ? "Shared context saved." : "Shared context cleared.";
+    },
+  });
+
+  rt.tool({
+    name: "blackboard_set_models",
+    description:
+      "Change the provider, model, or reasoning level of the run's workers or reviewer while it runs. Workers and reviewers that start after the call use the new models, queued intents included; running threads keep theirs. Which models a run uses is the user's decision: call it only when the user asks. Model ids come from `bb provider models <provider>`.",
+    labels: ["Changing models", "Changed models"],
+    parameters: modelsSchema,
+    async execute(params, ctx) {
+      const run = await rt.requirePlanner(ctx.threadId);
+      return rt.setModels(run.id, params).lines.join("\n");
     },
   });
 

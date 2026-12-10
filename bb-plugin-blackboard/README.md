@@ -216,6 +216,9 @@ write invalidates that read, so the tab updates while the run works.
 - Concurrent intents must have disjoint `writes`, depend on each other, or
   both list the file under `shares`.
 - Worker models rotate across intents, and the reviewer has its own model.
+  `blackboard_set_models` and `bb blackboard models <run>` change them while
+  the run works. Threads that start later use the new models, and running
+  threads keep theirs.
 - A run completes only after a complete review with no intent, fix, goal,
   constraint, or user hint recorded after it.
 

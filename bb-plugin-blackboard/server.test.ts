@@ -1457,6 +1457,41 @@ describe("blackboard in a shared checkout", () => {
     expect(view.run.settings.reviewer).toMatchObject({ provider: "codex", model: "gpt-x" });
   });
 
+  it("changes the worker and reviewer models of a running run for threads that start later", async () => {
+    const t = await setup();
+    const planner = await startRun(t);
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "First" }] }, planner);
+    expect(t.spawns[1]).toMatchObject({ providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" });
+    // A worker may not change models.
+    expect(isError(await t.call("blackboard_set_models", { workers: [{ model: "gpt-x" }] }, "thr_2"))).toBe(true);
+    expect(isError(await t.call("blackboard_set_models", {}, planner))).toBe(true);
+
+    // An omitted field keeps its value.
+    const changed = text(await t.call("blackboard_set_models", { workers: [{ model: "claude-sonnet-5-5", reasoningLevel: "medium" }] }, planner));
+    expect(changed).toMatch(/claude-code \/ claude-sonnet-5-5 \/ reasoning medium/);
+    expect(changed).toMatch(/1 running worker keeps its model/);
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Second" }] }, planner);
+    expect(t.spawns[2]).toMatchObject({ providerId: "claude-code", model: "claude-sonnet-5-5", reasoningLevel: "medium" });
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("claude-sonnet-5-5");
+
+    // A new provider drops the old provider's model and reasoning level.
+    const cli = await t.harness.behavior.runCli(["models", "r1", "--worker-provider", "codex", "--reviewer-model", "gpt-r"], {});
+    expect(cli.stdout).toMatch(/codex \/ default model/);
+    expect(cli.stdout).not.toContain("blackboard_stop_intent");
+    expect(t.sends.at(-1)).toMatchObject({ threadId: planner });
+    expect(t.sends.at(-1)!.input[0]!.text).toContain("The user changed the run's models");
+    await t.call("blackboard_dispatch", { intents: [{ summary: "Third" }] }, planner);
+    expect(t.spawns[3]!.providerId).toBe("codex");
+    expect(t.spawns[3]!.model).toBeUndefined();
+    const shown = await t.harness.behavior.runCli(["models", "r1"], {});
+    expect(shown.stdout).toContain("Workers: codex / default model");
+    expect(shown.stdout).toContain("Reviewer: claude-code / gpt-r / reasoning high");
+
+    await t.harness.behavior.runCli(["cancel", "r1"], {});
+    expect((await t.harness.behavior.runCli(["models", "r1", "--worker-model", "gpt-x"], {})).exitCode).not.toBe(0);
+  });
+
   it("ignores a calling thread from another project", async () => {
     const t = await setup();
     await t.harness.behavior.runCli(["start", "do", "it", "--project", "proj_1"], { threadId: "thr_elsewhere" } as never);

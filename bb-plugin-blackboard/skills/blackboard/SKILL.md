@@ -140,7 +140,8 @@ paths carry what else cannot wait for the planner's next wake:
 ## Steer a run as the user
 
 Talk to the planner thread directly, or use the CLI. The planner can add
-guidance, goals, and constraints, answer questions, and stop workers. Finished
+guidance, goals, and constraints, answer questions, stop workers, and change
+the worker and reviewer models with `blackboard_set_models`. Finished
 worker and reviewer threads are archived automatically when they are done (and
 `blackboard_cleanup` archives any that remain). It lists lessons with
 `blackboard_lessons`, and adopts or retires one with `fromUser: true` only on
@@ -153,6 +154,7 @@ Each of these commands records the change and tells the planner:
 | `bb blackboard hint <run> <text>` | Adds user guidance. The run needs a review after it before it can complete. |
 | `bb blackboard goal <run> <text>` | Adds a goal, which reopens a finished run. |
 | `bb blackboard constraint <run> <text> --type deny\|allow` | Adds a rule every new worker sees. |
+| `bb blackboard models <run> [--worker-provider id] [--worker-model id] [--worker-reasoning level] [--reviewer-...]` | Changes the models of workers and reviewers that start later. Running threads keep theirs. Without options it prints the current models. |
 | `bb blackboard answer <question-id> <text>` | Answers a worker's question; the worker resumes. |
 | `bb blackboard cancel <run>` | Ends the run, then stops its workers, reviewer, and planner turn. The planner's tools refuse work on a canceled run, so only the user can reopen it. |
 | `bb blackboard cleanup <run>` | Archives a finished run's child threads, which retires their worktrees. |

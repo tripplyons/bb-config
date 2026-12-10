@@ -245,6 +245,9 @@ export function renderOverview(
   out.push(`Run ${run.id}: ${run.title} [${run.status}]`);
   out.push(`Planner: ${threadRef(run.plannerThreadId)}; started ${ago(run.createdAt, now)} ago`);
   out.push(`Run details: ${runDetailsLine(board, run, now)}`);
+  if (opts.role === "planner" || opts.role === "user") {
+    out.push(`Models for threads that start now: workers ${run.settings.workers.map(describeTarget).join("; ")}; reviewer ${describeTarget(run.settings.reviewer)}`);
+  }
   out.push("");
   out.push(DATA_NOTICE);
   out.push("");
@@ -467,7 +470,7 @@ ${workspace}
   - A question that stays open gets one reminder. Do not leave a worker waiting on a question you can answer.
 - An urgent hint is a worker's report of a discovery that may change the plan. It arrives while that worker keeps working. Judge it like any hint: check the evidence, then steer or stop the intents it affects, dispatch what it calls for, or leave the plan as it is.
 - Workers can send each other short messages, which the overview lists. A message cannot change an intent. If two workers settle something between them that changes scope or paths, make it real with blackboard_steer or a new intent, or correct them.
-- When the user gives direction, record it: guidance as blackboard_hint with fromUser, a new outcome as blackboard_set_goals, a rule as blackboard_set_constraints. The newest guidance wins a conflict. Queued intents keep their instructions; steer a running worker only when the note changes its intent. A run that received guidance needs a review after it.
+- When the user gives direction, record it: guidance as blackboard_hint with fromUser, a new outcome as blackboard_set_goals, a rule as blackboard_set_constraints. When the user names a provider, model, or reasoning level for workers or the reviewer, call blackboard_set_models: it applies to threads that start later, and running workers keep theirs unless the user asks you to move them. The newest guidance wins a conflict. Queued intents keep their instructions; steer a running worker only when the note changes its intent. A run that received guidance needs a review after it.
 
 ## Do not do the work
 You may read a few files or run one or two read-only commands at the start, only to make the first intents concrete. A small fix, such as a wrong number, a typo, or a mismatch between two workers' files, you may make yourself in your checkout: record each with blackboard_record_fix. Anything that needs design, new tests, or more than a few lines goes to a worker.

@@ -1,12 +1,12 @@
 // Starting runs, stopping their live work, keeping partial changes, and
 // archiving child threads so bb retires their worktrees.
 
-import { BoardError, type BoardNode, defaultRunSettings, emptyTarget, FINISHED_RUN, LIVE_INTENT, oneLine, type Run, type RunSettings, type Target } from "./board.js";
+import { BoardError, type BoardNode, defaultRunSettings, describeTarget, emptyTarget, FINISHED_RUN, LIVE_INTENT, oneLine, type Run, type RunSettings, type Target } from "./board.js";
 import { existsSync } from "node:fs";
 import * as git from "./git.js";
 import { plannerKickoff } from "./prompts.js";
 import { BASE, message, WORK } from "./shared.js";
-import { type StartInput, toTarget } from "./schemas.js";
+import { mergeTarget, type ModelsInput, type StartInput, toTarget } from "./schemas.js";
 import { targetArgs } from "./workspace.js";
 import type { Runtime } from "./runtime.js";
 
@@ -34,6 +34,8 @@ export interface RunsApi {
   childThreads(run: Run): Array<{ node: BoardNode; threadId: string }>;
   archiveChildren(run: Run): Promise<{ archived: number; failed: string[] }>;
   startRun(input: StartInput, ctx: { threadId?: string; projectId?: string }): Promise<{ run: Run; plannerThreadId: string }>;
+  /** Changes the models that later workers and reviewers of a running run start with. */
+  setModels(runId: string, input: ModelsInput): { run: Run; lines: string[] };
 }
 
 export function createRuns(rt: Runtime): RunsApi {
@@ -253,5 +255,29 @@ export function createRuns(rt: Runtime): RunsApi {
     }
   }
 
-  return { savePartial, archiveChildThread, stopThread, stopLiveWork, childThreads, archiveChildren, startRun };
+  /**
+   * Changes the models of a running run. Workers and reviewers that start
+   * later use them; threads that already started keep their model.
+   */
+  function setModels(runId: string, input: ModelsInput): { run: Run; lines: string[] } {
+    const run = board.requireRun(runId);
+    if (run.status !== "running") throw new BoardError(`run ${run.id} finished as ${run.status}; its models cannot change`);
+    if (!input.workers && !input.reviewer) throw new BoardError("name a worker model or a reviewer model to change");
+    const current = run.settings.workers.length ? run.settings.workers : [emptyTarget()];
+    const workers = input.workers ? input.workers.map((w, i) => mergeTarget(current[i] ?? current[0]!, w)) : run.settings.workers;
+    const reviewer = input.reviewer ? mergeTarget(run.settings.reviewer, input.reviewer) : run.settings.reviewer;
+    const next = board.updateRun(run.id, { settings: { ...run.settings, workers, reviewer } });
+    const lines: string[] = [];
+    if (input.workers) {
+      const live = board.countNodes(run.id, "intent", ["running", "waiting"]);
+      lines.push(`Worker models for run ${run.id}: ${workers.map(describeTarget).join("; ")}. Workers that start from now on use ${workers.length === 1 ? "it" : "them"}, queued intents and retries included.`);
+      if (live) {
+        lines.push(`${live} running worker${live === 1 ? " keeps its" : "s keep their"} model. To move one, stop it with blackboard_stop_intent and dispatch an intent with continues: [its id].`);
+      }
+    }
+    if (input.reviewer) lines.push(`Reviewer model for run ${run.id}: ${describeTarget(reviewer)}. Reviewers that start from now on use it.`);
+    return { run: next, lines };
+  }
+
+  return { savePartial, archiveChildThread, stopThread, stopLiveWork, childThreads, archiveChildren, startRun, setModels };
 }
