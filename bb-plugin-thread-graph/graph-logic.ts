@@ -73,15 +73,16 @@ const REM =
     : Number.parseFloat(getComputedStyle(document.documentElement).fontSize)) || 16;
 
 /**
- * Node boxes in pixels. The layout keeps them from overlapping, so cards render at these sizes.
- * Heights fit the card content: 0.375rem padding above and below, the title line, a 0.125rem
- * gap, three 1rem preview lines and some slack for borders and rounding.
+ * Node boxes in pixels. The layout keeps them from overlapping. Each card is as tall as its
+ * content and sits at the vertical center of its box, so a box is the height of the tallest
+ * card: 0.375rem padding above and below, the title line, a 0.125rem gap, three 1rem preview
+ * lines and 0.125rem for the borders.
  */
 export const GRAPH_NODE_SIZE = {
   // Title: text-sm, 1.25rem line.
-  thread: { width: 13 * REM, height: 5.5 * REM },
+  thread: { width: 13 * REM, height: 5.25 * REM },
   // Title: text-xs, 1rem line.
-  subagent: { width: 11 * REM, height: 5.25 * REM },
+  subagent: { width: 11 * REM, height: 5 * REM },
 } as const satisfies Record<ThreadGraphNodeKind, { width: number; height: number }>;
 
 /**

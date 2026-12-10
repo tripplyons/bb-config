@@ -9,7 +9,7 @@ import {
   type PluginSidebarThread,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -63,6 +63,8 @@ const MAX_SCALE = 2;
 // Below this zoom a card shows only its title, in larger type, so an overview stays legible.
 const FAR_SCALE = 0.6;
 const EDGE_WIDTH = 1.5;
+// The dash and gap of an edge to a running subagent.
+const EDGE_DASH = 4;
 const FIT_MARGIN = 32;
 const DRAG_THRESHOLD = 4;
 // More new threads than this at once are laid out before paint instead of animated in.
@@ -97,6 +99,8 @@ const ThreadGraphCard = memo(function ThreadGraphCard(props: {
   const size = GRAPH_NODE_SIZE[node.kind];
   const agent = item.type === "subagent";
   const title = agent ? item.label : item.thread.displayTitle;
+  // The label falls back to the type, so the tag shows only when it adds something.
+  const agentType = agent && item.subagentType !== item.label ? item.subagentType : null;
   const tooltip = [
     agent ? `Subagent${item.subagentType ? ` (${item.subagentType})` : ""}: ${item.label}` : title,
     project?.name,
@@ -105,58 +109,82 @@ const ThreadGraphCard = memo(function ThreadGraphCard(props: {
     .filter(Boolean)
     .join("\n\n");
   return (
-    <button
-      type="button"
+    // The layout's box for this node. The card inside is as tall as its content and sits at
+    // the box's vertical center, which is where the edges meet. The empty part of the box
+    // lets a drag through to the canvas.
+    <div
       ref={(element) => props.register(node.key, element)}
       data-graph-node={node.key}
-      data-graph-kind={item.type}
-      title={tooltip}
+      data-graph-kind={agent ? "agent" : root ? "root" : "child"}
       style={{ width: size.width, height: size.height }}
-      // A subagent has no thread of its own, so its card opens the thread it runs in.
-      onClick={() => props.onOpen(agent ? item.parentThreadId : item.id)}
-      // The canvas colour behind the text hides the edges that pass under a card.
-      className={cn(
-        "absolute top-0 left-0 flex cursor-pointer flex-col items-start justify-start gap-0.5 rounded-lg border bg-background px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        // Every card has the same solid gray border.
-        "border-border",
-      )}
+      className="pointer-events-none absolute top-0 left-0 flex items-center"
     >
-      <span className="flex w-full shrink-0 items-center gap-1.5">
-        {agent ? (
-          <span className="flex shrink-0 items-center text-muted-foreground" aria-label="Running subagent">
-            <Icon name="Bot" className="size-3.5" />
-          </span>
-        ) : item.thread.indicator !== "none" ? (
+      <button
+        type="button"
+        title={tooltip}
+        // A subagent has no thread of its own, so its card opens the thread it runs in.
+        onClick={() => props.onOpen(agent ? item.parentThreadId : item.id)}
+        className={cn(
+          // The opaque canvas colour hides the edges that pass under a card.
+          "pointer-events-auto flex max-h-full w-full cursor-pointer flex-col items-start gap-0.5 overflow-hidden rounded-lg border bg-background px-2 py-1.5 text-left outline-none transition-colors hover:border-foreground/50 hover:bg-accent focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+          // Border weight ranks the three kinds: a root thread is the strongest, and a
+          // subagent's dashed outline marks it as part of its thread, not a thread itself.
+          agent
+            ? "border-dashed border-muted-foreground/60"
+            : root
+              ? "border-foreground/35 shadow-sm"
+              : "border-border",
+        )}
+      >
+        <span className="flex w-full shrink-0 items-start gap-1.5">
+          {agent || item.thread.indicator !== "none" ? (
+            // As tall as one title line, so the glyph stays on the first line when the
+            // title wraps at far zoom.
+            <span
+              className={cn(
+                "flex shrink-0 items-center",
+                root ? "h-5" : "h-4",
+                agent && "text-muted-foreground",
+              )}
+              aria-label={agent ? "Running subagent" : (item.thread.indicatorLabel ?? undefined)}
+            >
+              {agent ? (
+                <Icon name="Bot" className="size-3.5" />
+              ) : (
+                <ThreadStatusGlyph indicator={item.thread.indicator} />
+              )}
+            </span>
+          ) : null}
           <span
-            className="flex shrink-0 items-center"
-            aria-label={item.thread.indicatorLabel ?? undefined}
+            className={cn(
+              "min-w-0 flex-1 truncate text-left group-data-[zoom=far]/graph:line-clamp-2 group-data-[zoom=far]/graph:whitespace-normal",
+              root
+                ? "text-sm font-semibold group-data-[zoom=far]/graph:text-base group-data-[zoom=far]/graph:leading-5"
+                : "text-xs font-medium group-data-[zoom=far]/graph:text-sm group-data-[zoom=far]/graph:leading-4",
+              agent ? "text-muted-foreground" : "text-foreground",
+            )}
           >
-            <ThreadStatusGlyph indicator={item.thread.indicator} />
+            {title}
+          </span>
+          {agentType ? (
+            <span className="max-w-[40%] shrink-0 truncate rounded bg-muted px-1 text-[0.625rem] leading-4 text-muted-foreground group-data-[zoom=far]/graph:hidden">
+              {agentType}
+            </span>
+          ) : null}
+        </span>
+        {item.preview ? (
+          <span
+            className={cn(
+              // pre-line keeps the breaks plainPreviewText puts between reasoning headings.
+              "line-clamp-3 w-full shrink-0 break-words whitespace-pre-line text-left text-muted-foreground group-data-[zoom=far]/graph:hidden",
+              root ? "text-xs leading-4" : "text-[0.6875rem] leading-4",
+            )}
+          >
+            {item.preview}
           </span>
         ) : null}
-        <span
-          className={cn(
-            "min-w-0 truncate font-medium text-foreground group-data-[zoom=far]/graph:line-clamp-2 group-data-[zoom=far]/graph:whitespace-normal",
-            root
-              ? "text-sm group-data-[zoom=far]/graph:text-base group-data-[zoom=far]/graph:leading-5"
-              : "text-xs group-data-[zoom=far]/graph:text-sm group-data-[zoom=far]/graph:leading-4",
-          )}
-        >
-          {title}
-        </span>
-      </span>
-      {item.preview ? (
-        <span
-          className={cn(
-            // pre-line keeps the breaks plainPreviewText puts between reasoning headings.
-            "line-clamp-3 w-full shrink-0 break-words whitespace-pre-line text-left text-muted-foreground group-data-[zoom=far]/graph:hidden",
-            root ? "text-xs leading-4" : "text-[0.6875rem] leading-4",
-          )}
-        >
-          {item.preview}
-        </span>
-      ) : null}
-    </button>
+      </button>
+    </div>
   );
 });
 
@@ -178,6 +206,16 @@ export function ThreadGraph(props: {
   const panRef = useRef<HTMLDivElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
   const edgesRef = useRef<SVGPathElement>(null);
+  const agentEdgesRef = useRef<SVGPathElement>(null);
+  // Keys of the running subagents, whose edges are dashed like their cards.
+  const agentKeys = useRef<ReadonlySet<string>>(new Set());
+  agentKeys.current = useMemo(
+    () =>
+      new Set(
+        props.nodes.filter((node) => node.thread.type === "subagent").map((node) => node.key),
+      ),
+    [props.nodes],
+  );
   const elements = useRef(new Map<string, HTMLElement>());
   const frame = useRef(0);
   const drag = useRef<{ x: number; y: number; panning: boolean } | null>(null);
@@ -198,6 +236,7 @@ export function ThreadGraph(props: {
     const simulation = memory.simulation;
     if (!simulation) return;
     let edges = "";
+    let agentEdges = "";
     for (const node of simulation.nodes) {
       const x = node.x * GRAPH_UNIT.x;
       const y = node.y * GRAPH_UNIT.y;
@@ -206,10 +245,14 @@ export function ThreadGraph(props: {
       if (element)
         element.style.transform = `translate(${x - size.width / 2}px,${y - size.height / 2}px)`;
       const parent = simulation.nodes[node.parent];
-      if (parent)
-        edges += `M${x.toFixed(1)} ${y.toFixed(1)}L${(parent.x * GRAPH_UNIT.x).toFixed(1)} ${(parent.y * GRAPH_UNIT.y).toFixed(1)}`;
+      if (!parent) continue;
+      // Edges join box centers. Each card is centered on its box, so it covers its end.
+      const edge = `M${x.toFixed(1)} ${y.toFixed(1)}L${(parent.x * GRAPH_UNIT.x).toFixed(1)} ${(parent.y * GRAPH_UNIT.y).toFixed(1)}`;
+      if (agentKeys.current.has(node.key)) agentEdges += edge;
+      else edges += edge;
     }
     edgesRef.current?.setAttribute("d", edges);
+    agentEdgesRef.current?.setAttribute("d", agentEdges);
   };
 
   const applyView = (view: GraphView) => {
@@ -222,7 +265,10 @@ export function ThreadGraph(props: {
     // scale. A transform scale would stretch a rasterized bitmap instead.
     layer.style.zoom = String(view.scale);
     // Zoom is not a transform, so non-scaling-stroke cannot hold the edge width.
-    edgesRef.current?.setAttribute("stroke-width", String(EDGE_WIDTH / view.scale));
+    const strokeWidth = String(EDGE_WIDTH / view.scale);
+    edgesRef.current?.setAttribute("stroke-width", strokeWidth);
+    agentEdgesRef.current?.setAttribute("stroke-width", strokeWidth);
+    agentEdgesRef.current?.setAttribute("stroke-dasharray", String(EDGE_DASH / view.scale));
     layer.dataset.zoom = view.scale < FAR_SCALE ? "far" : "near";
   };
 
@@ -403,6 +449,7 @@ export function ThreadGraph(props: {
             className="pointer-events-none absolute top-0 left-0 size-px overflow-visible"
           >
             <path ref={edgesRef} fill="none" className="stroke-muted-foreground/40" />
+            <path ref={agentEdgesRef} fill="none" className="stroke-muted-foreground/60" />
           </svg>
           {props.nodes.map((node) => (
             <ThreadGraphCard
