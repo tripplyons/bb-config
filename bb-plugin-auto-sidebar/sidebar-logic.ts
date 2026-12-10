@@ -24,6 +24,9 @@ export interface FlatThreadRow {
   depth: number;
   hasChildren: boolean;
   isCollapsed: boolean;
+  isLastSibling: boolean;
+  /** For each ancestor level 0..depth-2, whether that ancestor has more siblings below it. */
+  ancestorContinues: readonly boolean[];
   descendantThreads: PluginSidebarThread[];
 }
 
@@ -336,6 +339,69 @@ export function findActiveRevealTargets(
   return { sectionId: null, ancestorThreadIds: [] };
 }
 
+/** Max nesting levels that add horizontal indent, so deep trees keep readable titles. */
+export const MAX_TREE_VISUAL_DEPTH = 4;
+
+export interface TreeConnector {
+  /** Indent levels the row occupies: its depth, limited to `maxVisualDepth`. */
+  visualDepth: number;
+  /**
+   * One entry for each gutter column left of the row's own connector column. True draws a
+   * full-height guide line for an ancestor that has more siblings below.
+   */
+  guides: readonly boolean[];
+  /** True when the trunk in the row's own connector column continues below the row. */
+  trunkContinues: boolean;
+  /** True when the row draws a stem from its chevron down to its indented children. */
+  showParentStem: boolean;
+}
+
+/**
+ * Connector lines for one row. Rows deeper than `maxVisualDepth` get no more indent: they
+ * hang off the trunk in the last column, as if they were siblings of their ancestor at
+ * `maxVisualDepth`. That trunk continues while any row of the ancestor's subtree follows.
+ */
+export function getTreeConnector(
+  row: Pick<
+    FlatThreadRow,
+    "depth" | "hasChildren" | "isCollapsed" | "isLastSibling" | "ancestorContinues"
+  >,
+  maxVisualDepth: number = MAX_TREE_VISUAL_DEPTH,
+): TreeConnector {
+  const visualDepth = Math.min(row.depth, maxVisualDepth);
+  const hasVisibleChildren = row.hasChildren && !row.isCollapsed;
+  if (visualDepth === 0) {
+    return {
+      visualDepth,
+      guides: [],
+      trunkContinues: false,
+      showParentStem: hasVisibleChildren && maxVisualDepth > 0,
+    };
+  }
+  const guides = Array.from(
+    { length: visualDepth - 1 },
+    (_, column) => row.ancestorContinues[column] ?? false,
+  );
+  if (row.depth < maxVisualDepth) {
+    return {
+      visualDepth,
+      guides,
+      trunkContinues: !row.isLastSibling,
+      showParentStem: hasVisibleChildren,
+    };
+  }
+  // At or past the limit, this row's children share its connector column.
+  return {
+    visualDepth,
+    guides,
+    trunkContinues:
+      !row.isLastSibling ||
+      hasVisibleChildren ||
+      row.ancestorContinues.slice(maxVisualDepth - 1).some(Boolean),
+    showParentStem: false,
+  };
+}
+
 /** Flattens visible nodes in display order, respecting collapsed parent threads. */
 export function flattenVisibleNodes(
   nodes: readonly ThreadNode[],
@@ -343,8 +409,14 @@ export function flattenVisibleNodes(
 ): FlatThreadRow[] {
   const rows: FlatThreadRow[] = [];
 
-  const visit = (list: readonly ThreadNode[], depth: number) => {
-    for (const node of list) {
+  const visit = (
+    list: readonly ThreadNode[],
+    depth: number,
+    ancestorContinues: readonly boolean[],
+  ) => {
+    for (let index = 0; index < list.length; index += 1) {
+      const node = list[index]!;
+      const isLastSibling = index === list.length - 1;
       const hasChildren = node.children.length > 0;
       const isCollapsed = hasChildren && collapsedThreads.has(node.thread.id);
       const descendantThreads = isCollapsed ? collectDescendantThreads(node) : [];
@@ -353,15 +425,19 @@ export function flattenVisibleNodes(
         depth,
         hasChildren,
         isCollapsed,
+        isLastSibling,
+        ancestorContinues,
         descendantThreads,
       });
       if (hasChildren && !isCollapsed) {
-        visit(node.children, depth + 1);
+        const nextAncestors =
+          depth === 0 ? ancestorContinues : [...ancestorContinues, !isLastSibling];
+        visit(node.children, depth + 1, nextAncestors);
       }
     }
   };
 
-  visit(nodes, 0);
+  visit(nodes, 0, []);
   return rows;
 }
 

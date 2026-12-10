@@ -407,4 +407,124 @@ describe("auto-sidebar thread list slot", () => {
     expect(updateThread).toHaveBeenCalledTimes(1);
     expect(slot.queryByRole("textbox", { name: "Rename Original title" })).toBeNull();
   });
+
+  it("renders indented tree line connectors for nested subagent threads", async () => {
+    const app = await loadPluginApp(() => import("./app"));
+    const root = makeThread({ id: "thr_root", title: "Planner", updatedAt: 1000 });
+    const worker1 = makeThread({ id: "thr_w1", title: "Worker 1", parentThreadId: "thr_root", updatedAt: 3000 });
+    const sub1 = makeThread({ id: "thr_s1", title: "Sub 1", parentThreadId: "thr_w1", updatedAt: 5000 });
+    const sub2 = makeThread({ id: "thr_s2", title: "Sub 2", parentThreadId: "thr_w1", updatedAt: 4000 });
+    const worker2 = makeThread({ id: "thr_w2", title: "Worker 2", parentThreadId: "thr_root", updatedAt: 2000 });
+
+    const slot = renderSlot(
+      app.threadLists[0]!,
+      {
+        activeThreadId: "thr_s1",
+        activeProjectId: null,
+        isCompactViewport: false,
+        onNavigate: () => {},
+        searchQuery: "",
+      },
+      {
+        pluginId: "auto-sidebar",
+        sidebarThreads: {
+          status: "ready",
+          threads: [root, worker1, sub1, sub2, worker2],
+        },
+      },
+    );
+
+    const rowOf = (id: string) => {
+      const el = slot.container.querySelector(`[data-thread-row-id="${id}"]`);
+      expect(el).toBeTruthy();
+      return el!;
+    };
+
+    const lines = (id: string, kind: string) =>
+      rowOf(id).querySelectorAll(`[data-tree-line="${kind}"]`).length;
+
+    // Root has no left gutter, but shows a parent-stem down to its expanded children.
+    expect(rowOf("thr_root").querySelector("[data-tree-gutter]")).toBeNull();
+    expect(lines("thr_root", "parent-stem")).toBe(1);
+    expect(lines("thr_root", "elbow")).toBe(0);
+
+    // A middle sibling has an elbow, a trunk that continues, and a stem for its own children.
+    expect(lines("thr_w1", "elbow")).toBe(1);
+    expect(lines("thr_w1", "trunk")).toBe(1);
+    expect(lines("thr_w1", "parent-stem")).toBe(1);
+    // Its chevron takes the slot, so it has no leaf arm or spacer.
+    expect(lines("thr_w1", "leaf-arm")).toBe(0);
+    expect(rowOf("thr_w1").querySelector("[data-tree-spacer]")).toBeNull();
+
+    // Grandchildren under the middle sibling carry the ancestor guide line.
+    expect(lines("thr_s1", "guide")).toBe(1);
+    expect(lines("thr_s1", "trunk")).toBe(1);
+    expect(lines("thr_s2", "guide")).toBe(1);
+    expect(lines("thr_s2", "elbow")).toBe(1);
+    expect(lines("thr_s2", "trunk")).toBe(0);
+
+    // Nested rows without children reserve the chevron slot and extend the arm across it.
+    expect(lines("thr_s1", "leaf-arm")).toBe(1);
+    expect(rowOf("thr_s1").querySelector("[data-tree-spacer]")).toBeTruthy();
+
+    // The last child ends the trunk and has no parent-stem (no children).
+    expect(lines("thr_w2", "elbow")).toBe(1);
+    expect(lines("thr_w2", "trunk")).toBe(0);
+    expect(lines("thr_w2", "parent-stem")).toBe(0);
+
+    // Collapsing a parent removes its stem.
+    fireEvent.click(slot.getByRole("button", { name: "Collapse child threads for Worker 1" }));
+    expect(lines("thr_w1", "parent-stem")).toBe(0);
+    expect(slot.container.querySelector('[data-thread-row-id="thr_s1"]')).toBeNull();
+  });
+
+  it("keeps rows past the indent limit on one continuous trunk", async () => {
+    const app = await loadPluginApp(() => import("./app"));
+    // A chain d0 > d1 > ... > d6, plus d4b, a second child of d3 that follows the chain.
+    const chain = Array.from({ length: 7 }, (_, depth) =>
+      makeThread({
+        id: `thr_d${depth}`,
+        title: `Depth ${depth}`,
+        parentThreadId: depth === 0 ? null : `thr_d${depth - 1}`,
+        updatedAt: 9000,
+      }),
+    );
+    const late = makeThread({
+      id: "thr_d4b",
+      title: "Depth 4 b",
+      parentThreadId: "thr_d3",
+      updatedAt: 1000,
+    });
+
+    const slot = renderSlot(
+      app.threadLists[0]!,
+      {
+        activeThreadId: null,
+        activeProjectId: null,
+        isCompactViewport: false,
+        onNavigate: () => {},
+        searchQuery: "",
+      },
+      {
+        pluginId: "auto-sidebar",
+        sidebarThreads: { status: "ready", threads: [...chain, late] },
+      },
+    );
+
+    const rowOf = (id: string) => slot.container.querySelector(`[data-thread-row-id="${id}"]`)!;
+    const gutterWidth = (id: string) =>
+      (rowOf(id).querySelector("[data-tree-gutter]") as HTMLElement).style.width;
+
+    // Depths 4, 5, and 6 share one indent and one trunk, which runs on to d4b.
+    expect(gutterWidth("thr_d5")).toBe(gutterWidth("thr_d4"));
+    expect(gutterWidth("thr_d6")).toBe(gutterWidth("thr_d4"));
+    expect(gutterWidth("thr_d4b")).toBe(gutterWidth("thr_d4"));
+    for (const id of ["thr_d4", "thr_d5", "thr_d6"]) {
+      expect(rowOf(id).querySelector('[data-tree-line="trunk"]')).toBeTruthy();
+      // No stem: the children are not indented under this row's chevron.
+      expect(rowOf(id).querySelector('[data-tree-line="parent-stem"]')).toBeNull();
+    }
+    expect(rowOf("thr_d4b").querySelector('[data-tree-line="trunk"]')).toBeNull();
+    expect(rowOf("thr_d3").querySelector('[data-tree-line="parent-stem"]')).toBeTruthy();
+  });
 });

@@ -9,6 +9,7 @@ import {
   collectSectionThreads,
   findActiveRevealTargets,
   flattenVisibleNodes,
+  getTreeConnector,
   isThreadWorking,
   parsePersistedCollapseState,
   toThreadActionTarget,
@@ -416,6 +417,97 @@ describe("toThreadActionTarget & parsePersistedCollapseState", () => {
     ).toEqual({
       collapsedSections: [],
       collapsedThreads: [],
+    });
+  });
+
+  it("tracks isLastSibling and ancestorContinues for nested tree connectors", () => {
+    const root = makeThread({ id: "root", updatedAt: 100 });
+    const child1 = makeThread({ id: "c1", parentThreadId: "root", updatedAt: 300 });
+    const grand1 = makeThread({ id: "g1", parentThreadId: "c1", updatedAt: 500 });
+    const grand2 = makeThread({ id: "g2", parentThreadId: "c1", updatedAt: 400 });
+    const child2 = makeThread({ id: "c2", parentThreadId: "root", updatedAt: 200 });
+    const grand3 = makeThread({ id: "g3", parentThreadId: "c2", updatedAt: 250 });
+
+    const sections = buildAutoSections([root, child1, grand1, grand2, child2, grand3]);
+    const rows = flattenVisibleNodes(sections.active, new Set());
+
+    expect(
+      rows.map((r) => ({
+        id: r.node.thread.id,
+        depth: r.depth,
+        isLastSibling: r.isLastSibling,
+        ancestorContinues: r.ancestorContinues,
+      })),
+    ).toEqual([
+      { id: "root", depth: 0, isLastSibling: true, ancestorContinues: [] },
+      { id: "c1", depth: 1, isLastSibling: false, ancestorContinues: [] },
+      { id: "g1", depth: 2, isLastSibling: false, ancestorContinues: [true] },
+      { id: "g2", depth: 2, isLastSibling: true, ancestorContinues: [true] },
+      { id: "c2", depth: 1, isLastSibling: true, ancestorContinues: [] },
+      { id: "g3", depth: 2, isLastSibling: true, ancestorContinues: [false] },
+    ]);
+  });
+
+  it("derives connector lines from a flat row", () => {
+    const base = {
+      depth: 2,
+      hasChildren: false,
+      isCollapsed: false,
+      isLastSibling: false,
+      ancestorContinues: [true],
+    };
+
+    expect(getTreeConnector({ ...base, depth: 0, ancestorContinues: [], hasChildren: true })).toEqual({
+      visualDepth: 0,
+      guides: [],
+      trunkContinues: false,
+      showParentStem: true,
+    });
+    expect(getTreeConnector(base)).toEqual({
+      visualDepth: 2,
+      guides: [true],
+      trunkContinues: true,
+      showParentStem: false,
+    });
+    // A collapsed parent draws no stem.
+    expect(
+      getTreeConnector({ ...base, isLastSibling: true, hasChildren: true, isCollapsed: true }),
+    ).toEqual({ visualDepth: 2, guides: [true], trunkContinues: false, showParentStem: false });
+  });
+
+  it("keeps one trunk for rows at or past the indent limit", () => {
+    const max = 2;
+    const row = (overrides: Partial<Parameters<typeof getTreeConnector>[0]>) =>
+      getTreeConnector(
+        {
+          depth: 2,
+          hasChildren: false,
+          isCollapsed: false,
+          isLastSibling: true,
+          ancestorContinues: [false],
+          ...overrides,
+        },
+        max,
+      );
+
+    // At the limit with visible children: they share this column, so the trunk goes on.
+    expect(row({ hasChildren: true })).toEqual({
+      visualDepth: 2,
+      guides: [false],
+      trunkContinues: true,
+      showParentStem: false,
+    });
+    // Collapsed children do not extend the trunk.
+    expect(row({ hasChildren: true, isCollapsed: true }).trunkContinues).toBe(false);
+    // Past the limit: the trunk goes on while an ancestor at or past the limit has a later sibling.
+    expect(row({ depth: 4, ancestorContinues: [false, true, false] }).trunkContinues).toBe(true);
+    expect(row({ depth: 4, ancestorContinues: [false, false, true] }).trunkContinues).toBe(true);
+    // An ancestor above the limit shows as a guide, not as this row's trunk.
+    expect(row({ depth: 4, ancestorContinues: [true, false, false] })).toEqual({
+      visualDepth: 2,
+      guides: [true],
+      trunkContinues: false,
+      showParentStem: false,
     });
   });
 });

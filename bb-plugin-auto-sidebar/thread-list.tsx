@@ -37,6 +37,7 @@ import {
   collectSectionThreads,
   findActiveRevealTargets,
   flattenVisibleNodes,
+  getTreeConnector,
   parsePersistedCollapseState,
   toThreadActionTarget,
   type AutoSectionId,
@@ -57,6 +58,29 @@ const SECTION_META: readonly { id: AutoSectionId; label: string }[] = [
 
 /** Top-level archived threads shown before each "Show more". */
 const ARCHIVED_PAGE_SIZE = 50;
+
+/*
+ * Tree connector geometry, in rem so it scales with the root font size. All lines are 1px
+ * wide. Line segments never overlap: the color is translucent, so an overlap would show as
+ * a darker spot.
+ */
+/** Horizontal indent per nesting level. */
+const TREE_STEP_REM = 1.25;
+/** Horizontal center of a row's chevron (pl-1.5 = 0.375rem + half of size-4 = 0.5rem). */
+const TRUNK_OFFSET_REM = 0.875;
+/**
+ * Vertical center of a row's chevron slot (mt-1.5 = 0.375rem + half of size-4 = 0.5rem). It
+ * is also the center of a row without a preview, which is min-h-7 = 1.75rem tall.
+ */
+const TITLE_CENTER_REM = 0.875;
+/** Radius of the curve that joins a trunk to a row. It equals the gutter part of the arm. */
+const ELBOW_RADIUS_REM = TREE_STEP_REM - TRUNK_OFFSET_REM;
+/** How far the arm runs into a row that has no chevron, to stop short of its content. */
+const LEAF_ARM_REM = 1.125;
+/** The vertical gap between rows (gap-0.5), which lines must bridge. */
+const ROW_GAP_REM = 0.125;
+const TREE_LINE_BG = "bg-muted-foreground/40";
+const TREE_LINE_BORDER = "border-muted-foreground/40";
 
 const SHOW_MORE_CLASS =
   "mt-0.5 flex w-full items-center justify-center rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -89,6 +113,12 @@ interface ThreadRowProps {
   depth: number;
   hasChildren: boolean;
   isCollapsed: boolean;
+  /** Indent levels, already limited to the maximum. Connector fields: see getTreeConnector. */
+  visualDepth: number;
+  /** One character for each ancestor gutter column: "1" draws a guide line, "0" does not. */
+  treeGuides: string;
+  trunkContinues: boolean;
+  showParentStem: boolean;
   descendantThreads: readonly PluginSidebarThread[];
   hasDescendantDraft: boolean;
   descendantRowStatus: PluginSidebarThreadRowStatus | null;
@@ -108,6 +138,10 @@ const ThreadRow = memo(function ThreadRow({
   depth,
   hasChildren,
   isCollapsed,
+  visualDepth,
+  treeGuides,
+  trunkContinues,
+  showParentStem,
   descendantThreads,
   hasDescendantDraft,
   descendantRowStatus,
@@ -208,7 +242,7 @@ const ThreadRow = memo(function ThreadRow({
     onNavigate();
   };
 
-  const indentPx = 6 + Math.min(depth, 4) * 14;
+  const trunkLeftRem = (visualDepth - 1) * TREE_STEP_REM + TRUNK_OFFSET_REM;
 
   return (
     <ThreadActionsContextMenu
@@ -218,18 +252,91 @@ const ThreadRow = memo(function ThreadRow({
     >
       <div
         data-thread-row-id={thread.id}
+        data-thread-depth={depth}
         data-menu-open={menuOpen ? "true" : undefined}
-        style={{ paddingLeft: `${indentPx}px` }}
-        className={cn(
-          "group/row relative flex min-h-7 gap-1 rounded-md pr-1 text-sm transition-colors",
-          preview ? "items-start" : "items-center",
-          highlighted
-            ? "bg-accent font-medium text-accent-foreground"
-            : isInSplit
-              ? "bg-accent/40 text-foreground hover:bg-accent focus-within:bg-accent"
-              : "text-foreground hover:bg-accent focus-within:bg-accent",
-        )}
+        className="relative flex items-stretch"
       >
+        {visualDepth > 0 ? (
+          <div
+            aria-hidden="true"
+            data-tree-gutter=""
+            style={{ width: `${visualDepth * TREE_STEP_REM}rem` }}
+            className="pointer-events-none relative shrink-0 self-stretch select-none"
+          >
+            {Array.from(treeGuides, (guide, column) =>
+              guide === "1" ? (
+                <span
+                  key={column}
+                  data-tree-line="guide"
+                  style={{
+                    left: `${column * TREE_STEP_REM + TRUNK_OFFSET_REM}rem`,
+                    top: `-${ROW_GAP_REM}rem`,
+                  }}
+                  className={cn("absolute bottom-0 w-px", TREE_LINE_BG)}
+                />
+              ) : null,
+            )}
+            {/* The trunk from the row above, curving into this row at its title line. */}
+            <span
+              data-tree-line="elbow"
+              style={{
+                left: `${trunkLeftRem}rem`,
+                top: `-${ROW_GAP_REM}rem`,
+                width: `${ELBOW_RADIUS_REM}rem`,
+                height: `calc(${ROW_GAP_REM + TITLE_CENTER_REM}rem + 1px)`,
+                borderBottomLeftRadius: `${ELBOW_RADIUS_REM}rem`,
+              }}
+              className={cn("absolute border-b border-l", TREE_LINE_BORDER)}
+            />
+            {trunkContinues ? (
+              // Starts where the elbow's curve leaves the trunk, so the two do not overlap.
+              <span
+                data-tree-line="trunk"
+                style={{
+                  left: `${trunkLeftRem}rem`,
+                  top: `calc(${TITLE_CENTER_REM - ELBOW_RADIUS_REM}rem + 1px)`,
+                }}
+                className={cn("absolute bottom-0 w-px", TREE_LINE_BG)}
+              />
+            ) : null}
+          </div>
+        ) : null}
+
+        <div
+          className={cn(
+            "group/row relative flex min-h-7 min-w-0 flex-1 gap-1 rounded-md pl-1.5 pr-1 text-sm transition-colors",
+            preview ? "items-start" : "items-center",
+            highlighted
+              ? "bg-accent font-medium text-accent-foreground"
+              : isInSplit
+                ? "bg-accent/40 text-foreground hover:bg-accent focus-within:bg-accent"
+                : "text-foreground hover:bg-accent focus-within:bg-accent",
+          )}
+        >
+          {showParentStem ? (
+            <span
+              aria-hidden="true"
+              data-tree-line="parent-stem"
+              style={{ left: `${TRUNK_OFFSET_REM}rem` }}
+              className={cn(
+                "pointer-events-none absolute top-[1.375rem] bottom-0 w-px",
+                TREE_LINE_BG,
+              )}
+            />
+          ) : null}
+          {visualDepth > 0 && !hasChildren ? (
+            <>
+              {/* Continues the elbow's arm across the empty chevron slot. */}
+              <span
+                aria-hidden="true"
+                data-tree-line="leaf-arm"
+                style={{ top: `${TITLE_CENTER_REM}rem`, width: `${LEAF_ARM_REM}rem` }}
+                className={cn("pointer-events-none absolute left-0 h-px", TREE_LINE_BG)}
+              />
+              {/* Reserves the chevron slot, so titles line up with sibling rows that have one. */}
+              <span aria-hidden="true" data-tree-spacer="" className="size-4 shrink-0" />
+            </>
+          ) : null}
         {hasChildren ? (
           <button
             type="button"
@@ -392,6 +499,7 @@ const ThreadRow = memo(function ThreadRow({
             />
           </div>
         ) : null}
+        </div>
       </div>
     </ThreadActionsContextMenu>
   );
@@ -678,6 +786,7 @@ export function AutoSidebarThreadList({
                         .map((d) => rowStatuses.get(d.id) ?? null)
                         .find((s) => s !== null) ?? null)
                     : null;
+                  const connector = getTreeConnector(row);
 
                   return (
                     <ThreadRow
@@ -686,6 +795,10 @@ export function AutoSidebarThreadList({
                       depth={row.depth}
                       hasChildren={row.hasChildren}
                       isCollapsed={row.isCollapsed}
+                      visualDepth={connector.visualDepth}
+                      treeGuides={connector.guides.map((on) => (on ? "1" : "0")).join("")}
+                      trunkContinues={connector.trunkContinues}
+                      showParentStem={connector.showParentStem}
                       descendantThreads={row.descendantThreads}
                       hasDescendantDraft={hasDescendantDraft}
                       descendantRowStatus={descendantRowStatus}
