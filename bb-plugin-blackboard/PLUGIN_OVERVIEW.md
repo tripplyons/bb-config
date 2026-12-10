@@ -41,8 +41,8 @@ reviewer passes every criterion.
 - A Board tab in each run thread's side panel that shows goals, intents,
   reviews, questions, and recent facts, and updates as the run works.
 - Steering through chat: ask the planner thread to change goals, change the
-  model of later workers or the reviewer, clean up child threads, or adopt and
-  retire lessons.
+  model of later workers or the reviewer (run-wide or per intent/review), clean
+  up child threads, or adopt and retire lessons.
 - A `bb blackboard` command to start runs, read boards, add guidance, goals,
   and constraints, change models, answer questions, cancel runs, archive their threads, and
   review lessons and gaps.

@@ -1,10 +1,11 @@
 // The dispatcher starts queued intents up to the run's parallel limit, and
 // pauses when several threads meet a provider limit within a minute.
 
-import { type BoardNode, emptyTarget, oneLine, type Run } from "./board.js";
+import { type BoardNode, emptyTarget, oneLine, type Run, type TargetInput } from "./board.js";
 import { workerBrief } from "./prompts.js";
 import { span } from "./format.js";
 import { PROBE } from "./merge.js";
+import { hasTarget, mergeTarget } from "./schemas.js";
 import { targetArgs } from "./workspace.js";
 import { message } from "./shared.js";
 import type { Runtime } from "./runtime.js";
@@ -73,7 +74,9 @@ export function createDispatch(rt: Runtime): DispatchApi {
     for (const intent of ready) {
       // The user may cancel while earlier spawns are in flight.
       if (board.getRun(runId)?.status !== "running") break;
-      const target = workers[Number(intent.data.target ?? 0) % workers.length]!;
+      const baseTarget = workers[Number(intent.data.target ?? 0) % workers.length]!;
+      const override = intent.data.workerTarget as TargetInput | undefined;
+      const target = hasTarget(override) ? mergeTarget(baseTarget, override) : baseTarget;
       try {
         const thread = await bb.sdk.threads.spawn({
           projectId: run.projectId,

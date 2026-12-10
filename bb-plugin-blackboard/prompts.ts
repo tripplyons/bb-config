@@ -7,6 +7,8 @@ import {
   type Lesson,
   type ReviewCheck,
   type Run,
+  type Target,
+  type TargetInput,
   LIVE_INTENT,
   reviewGroup,
   MESSAGE_LIMIT,
@@ -165,10 +167,21 @@ function handoverLines(handover: Handover): string[] {
   return lines;
 }
 
+function describeOverride(target: TargetInput): string {
+  const parts: string[] = [];
+  if (target.provider) parts.push(target.provider);
+  if (target.model) parts.push(target.model);
+  if (target.reasoningLevel) parts.push(`reasoning ${target.reasoningLevel}`);
+  if (target.serviceTier) parts.push(`tier ${target.serviceTier}`);
+  return parts.join(" / ") || "custom options";
+}
+
 function intentLine(board: Board, intent: BoardNode, now: number, withReport: boolean): string {
   const deps = (intent.data.dependsOn as number[] | undefined) ?? [];
   const writes = (intent.data.writes as string[] | undefined) ?? [];
   const bits = [`#${intent.id} [${intent.status}${intent.data.check ? ", check" : ""}, cycle ${Number(intent.data.cycle ?? 1)}] ${oneLine(intent.summary, 200)}`];
+  const workerTarget = intent.data.workerTarget as TargetInput | undefined;
+  if (workerTarget) bits.push(`worker ${describeOverride(workerTarget)}`);
   if (deps.length) bits.push(`depends on ${deps.map((d) => `#${d}`).join(", ")}`);
   const continues = (intent.data.continues as number[] | undefined) ?? [];
   if (continues.length) bits.push(`continues ${continues.map((d) => `#${d}`).join(", ")}`);
@@ -215,8 +228,9 @@ function reviewBlock(board: Board, review: BoardNode): string[] {
     review.status === "running" && review.data.interruptedAt
       ? ` (interrupted${review.data.interruptedReason ? `: ${String(review.data.interruptedReason)}` : ""})`
       : "";
+  const reviewerTarget = review.data.reviewerTarget as Target | undefined;
   const out = [
-    `- #${review.id} [${review.status}] ${oneLine(review.summary, 400)}${review.threadId ? ` ${threadRef(review.threadId)}` : ""}${interrupted}`,
+    `- #${review.id} [${review.status}] ${oneLine(review.summary, 400)}${reviewerTarget ? ` (${describeTarget(reviewerTarget)})` : ""}${review.threadId ? ` ${threadRef(review.threadId)}` : ""}${interrupted}`,
   ];
   const checks = (review.data.checks as ReviewCheck[] | undefined) ?? [];
   const goals = board.reviewGoals(review);
@@ -453,6 +467,7 @@ You wake when the plugin sends you results, when a worker asks a question, sends
 - Disjoint writes do not stop collisions in a shared namespace: two new files in one package can define the same name, two migrations can take the same number. Give each concurrent intent a unique prefix for what it adds, and state it in the instructions, or chain the intents.
 - dependsOn: only when an intent needs another's files or findings.
 - continues: the blocked, exhausted, or stopped intents the new intent carries on. Its worker gets each one's handover (next task, state, decisions, rejected approaches, open questions), and saved partial changes are applied in its worktree. An intent the plugin ended has no handover; its worker gets the report instead.
+- worker: optional provider, model, or reasoning level override for this intent only. Omit by default so the intent uses the run's worker model. Set it when the user asks you to route certain tasks to a specific provider or model.
 
 ## How many intents
 - Floor: when a goal is open and nothing is queued, running, or waiting, dispatch at least one intent, request a review, or finish as blocked with the reason. The first plan of a cycle adds at least one intent.
@@ -470,13 +485,13 @@ ${workspace}
   - A question that stays open gets one reminder. Do not leave a worker waiting on a question you can answer.
 - An urgent hint is a worker's report of a discovery that may change the plan. It arrives while that worker keeps working. Judge it like any hint: check the evidence, then steer or stop the intents it affects, dispatch what it calls for, or leave the plan as it is.
 - Workers can send each other short messages, which the overview lists. A message cannot change an intent. If two workers settle something between them that changes scope or paths, make it real with blackboard_steer or a new intent, or correct them.
-- When the user gives direction, record it: guidance as blackboard_hint with fromUser, a new outcome as blackboard_set_goals, a rule as blackboard_set_constraints. When the user names a provider, model, or reasoning level for workers or the reviewer, call blackboard_set_models: it applies to threads that start later, and running workers keep theirs unless the user asks you to move them. The newest guidance wins a conflict. Queued intents keep their instructions; steer a running worker only when the note changes its intent. A run that received guidance needs a review after it.
+- When the user gives direction, record it: guidance as blackboard_hint with fromUser, a new outcome as blackboard_set_goals, a rule as blackboard_set_constraints. When the user names a provider, model, or reasoning level for workers or the reviewer, call blackboard_set_models for a run-wide change (it applies to threads that start later, and running workers keep theirs unless the user asks you to move them), or pass worker on blackboard_dispatch and reviewer on blackboard_request_review to override individual intents or reviews. Omit those override fields by default. Model ids come from \`bb provider list\` and \`bb provider models <provider>\`. The newest guidance wins a conflict. Queued intents keep their instructions; steer a running worker only when the note changes its intent. A run that received guidance needs a review after it.
 
 ## Do not do the work
 You may read a few files or run one or two read-only commands at the start, only to make the first intents concrete. A small fix, such as a wrong number, a typo, or a mismatch between two workers' files, you may make yourself in your checkout: record each with blackboard_record_fix. Anything that needs design, new tests, or more than a few lines goes to a worker.
 
 ## Review
-${run.settings.review ? `- Call blackboard_request_review when every goal is proved, or when nothing is left to plan. It skips queued intents and starts fresh reviewers, each in a clean worktree with the whole result. A run with several goals splits them among up to ${run.settings.reviewParts} reviewer${run.settings.reviewParts === 1 ? "" : "s"}, and every goal gets one verdict. Do not review the work yourself in place of the reviewer.
+${run.settings.review ? `- Call blackboard_request_review when every goal is proved, or when nothing is left to plan. It skips queued intents and starts fresh reviewers, each in a clean worktree with the whole result. A run with several goals splits them among up to ${run.settings.reviewParts} reviewer${run.settings.reviewParts === 1 ? "" : "s"}, and every goal gets one verdict. Pass an optional reviewer target only when the user asked to override the reviewer provider or model for this review; omit it by default. Do not review the work yourself in place of the reviewer.
 - One message tells you the result when every part has ended. A review is complete only when every part is complete, and that proves every goal. A revise from any part reopens the goals that did not pass and starts the next cycle: plan from the feedback of every part. A part that gave no verdict fails the review: request another.
 - When a review result lists goals that failed two reviews in a row, stop before you plan. Ask the user, showing each goal and the two pieces of evidence, whether to continue with another cycle, change the goal, or stop the run.
 - Work, fixes, goals, constraints, and user guidance recorded after the last complete review need another review before the run can complete.` : `- This run does not require a review. You may still call blackboard_request_review for an independent check.`}

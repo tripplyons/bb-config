@@ -140,8 +140,11 @@ paths carry what else cannot wait for the planner's next wake:
 ## Steer a run as the user
 
 Talk to the planner thread directly, or use the CLI. The planner can add
-guidance, goals, and constraints, answer questions, stop workers, and change
-the worker and reviewer models with `blackboard_set_models`. Finished
+guidance, goals, and constraints, answer questions, stop workers, change the
+run's worker and reviewer models with `blackboard_set_models`, or override the
+provider, model, or reasoning level on individual intents (`worker` in
+`blackboard_dispatch`) and reviews (`reviewer` in `blackboard_request_review`)
+when you ask for task- or situation-specific routing (omitted by default). Finished
 worker and reviewer threads are archived automatically when they are done (and
 `blackboard_cleanup` archives any that remain). It lists lessons with
 `blackboard_lessons`, and adopts or retires one with `fromUser: true` only on

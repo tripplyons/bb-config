@@ -21,6 +21,7 @@ type Spawn = {
   environment: { type: string; workspace?: { type?: string; baseBranch?: { name?: string } } };
   model?: string;
   providerId?: string;
+  reasoningLevel?: string;
 };
 type Send = { threadId: string; mode: string; input: Array<{ text: string }> };
 type Retry = { threadId: string; reason?: string };
@@ -1490,6 +1491,66 @@ describe("blackboard in a shared checkout", () => {
 
     await t.harness.behavior.runCli(["cancel", "r1"], {});
     expect((await t.harness.behavior.runCli(["models", "r1", "--worker-model", "gpt-x"], {})).exitCode).not.toBe(0);
+  });
+
+  it("supports optional per-intent worker and per-review reviewer target overrides", async () => {
+    const t = await setup();
+    const planner = await startRun(t, { parallel: 4 });
+    await t.call("blackboard_set_goals", { add: ["Goal"] }, planner);
+
+    // Omitting worker, or passing an empty object, uses the run's default worker target.
+    await t.call(
+      "blackboard_dispatch",
+      {
+        intents: [
+          { summary: "Default worker" },
+          { summary: "Empty override", worker: {} },
+          { summary: "Partial override", worker: { model: "claude-sonnet-5-5", reasoningLevel: "low" } },
+          { summary: "Provider override", worker: { provider: "codex" } },
+        ],
+      },
+      planner,
+    );
+    const defaultTarget = { providerId: "claude-code", model: "claude-opus-5-5", reasoningLevel: "high" };
+    expect(t.spawns[1]).toMatchObject(defaultTarget);
+    expect(t.spawns[2]).toMatchObject(defaultTarget);
+    expect(t.spawns[3]).toMatchObject({ providerId: "claude-code", model: "claude-sonnet-5-5", reasoningLevel: "low" });
+    expect(t.spawns[4]!.providerId).toBe("codex");
+    expect(t.spawns[4]!.model).toBeUndefined();
+    expect(t.spawns[4]!.reasoningLevel).toBeUndefined();
+
+    const overview = text(await t.call("blackboard_overview", {}, planner));
+    expect(overview).toContain("worker claude-sonnet-5-5 / reasoning low");
+    expect(overview).toContain("worker codex");
+
+    // Stop live workers so we can test per-review overrides.
+    for (const id of [2, 3, 4, 5]) {
+      await t.call("blackboard_stop_intent", { intentId: id, reason: "done testing dispatch" }, planner);
+    }
+
+    // Request a review with an explicit reviewer override.
+    await t.call(
+      "blackboard_request_review",
+      { reviewer: { provider: "codex", model: "gpt-5.5", reasoningLevel: "medium" } },
+      planner,
+    );
+    expect(t.spawns[5]).toMatchObject({ providerId: "codex", model: "gpt-5.5", reasoningLevel: "medium" });
+    expect(text(await t.call("blackboard_overview", {}, planner))).toContain("codex / gpt-5.5 / reasoning medium");
+
+    // Submit a revise verdict so we can start a second review without an override.
+    await t.call(
+      "blackboard_submit_review",
+      {
+        status: "revise",
+        feedback: "Try again",
+        checks: [{ verdict: "fail", kind: "content", evidence: "not ready", commands: [], sources: [] }],
+      },
+      "thr_6",
+    );
+
+    // The run's default reviewer target is unchanged when reviewer is omitted or empty.
+    await t.call("blackboard_request_review", { reviewer: {} }, planner);
+    expect(t.spawns[6]).toMatchObject(defaultTarget);
   });
 
   it("ignores a calling thread from another project", async () => {

@@ -147,6 +147,15 @@ export interface Target {
   sessionOptions: Record<string, string | boolean> | null;
 }
 
+/** Optional provider/model override passed by callers. */
+export interface TargetInput {
+  provider?: string;
+  model?: string;
+  reasoningLevel?: string;
+  serviceTier?: string;
+  sessionOptions?: Record<string, string | boolean>;
+}
+
 export interface RunSettings {
   parallel: number;
   workspace: WorkspaceMode;
@@ -501,6 +510,8 @@ export interface IntentSpec {
   resolves?: number[];
   /** Blocked, exhausted, or stopped intents whose work this intent continues from their handovers. */
   continues?: number[];
+  /** Optional provider/model override for this intent's worker only. */
+  worker?: TargetInput;
 }
 
 /** One criterion's verdict in a review, in goal order. */
@@ -1149,6 +1160,15 @@ export class Board {
             .filter((id) => !(spec.parents ?? []).includes(id))
             .map((id) => ({ id, rel: "derived_from" as Rel })),
         ];
+        const workerTarget =
+          spec.worker &&
+          (spec.worker.provider ||
+            spec.worker.model ||
+            spec.worker.reasoningLevel ||
+            spec.worker.serviceTier ||
+            (spec.worker.sessionOptions && Object.keys(spec.worker.sessionOptions).length > 0))
+            ? spec.worker
+            : null;
         const node = this.addNode({
           runId,
           kind: "intent",
@@ -1166,6 +1186,7 @@ export class Board {
             resolves,
             continues,
             target: rotation % workerCount,
+            ...(workerTarget ? { workerTarget } : {}),
           },
           origin,
           parents,
@@ -1723,7 +1744,13 @@ export class Board {
    * waiting, and no unmerged patch. Queued intents are skipped.
    * The goals are split in order among at most `parts` reviewers.
    */
-  startReview(runId: string, note: string | null, origin: string, parts = 1): { reviews: BoardNode[]; skipped: number[] } {
+  startReview(
+    runId: string,
+    note: string | null,
+    origin: string,
+    parts = 1,
+    reviewerTarget: Target | null = null,
+  ): { reviews: BoardNode[]; skipped: number[] } {
     const run = this.requireRun(runId);
     if (run.status !== "running") throw new BoardError(`run ${runId} is ${run.status}`);
     const goals = this.listNodes(runId, "goal");
@@ -1757,7 +1784,14 @@ export class Board {
           status: "running",
           summary: count > 1 ? `Review of cycle ${run.cycle}, part ${part + 1} of ${count}` : `Review of cycle ${run.cycle}`,
           detail: note?.trim() || null,
-          data: { cycle: run.cycle, attempts: 0, goalIds: slice.map((g) => g.id), part: part + 1, parts: count },
+          data: {
+            cycle: run.cycle,
+            attempts: 0,
+            goalIds: slice.map((g) => g.id),
+            part: part + 1,
+            parts: count,
+            ...(reviewerTarget ? { reviewerTarget } : {}),
+          },
           origin,
         });
         reviews.push(this.updateNode(node.id, { data: { group: reviews[0]?.id ?? node.id } }));

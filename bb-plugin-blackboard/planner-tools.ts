@@ -5,7 +5,7 @@ import { BoardError, LIVE_INTENT, oneLine } from "./board.js";
 import { span } from "./format.js";
 import * as git from "./git.js";
 import { reviewerBrief } from "./prompts.js";
-import { intentSchema, lessonSchema, modelsSchema } from "./schemas.js";
+import { hasTarget, intentSchema, lessonSchema, mergeTarget, modelsSchema, targetSchema } from "./schemas.js";
 import { pausedUntil } from "./dispatch.js";
 import { message, REVIEW } from "./shared.js";
 import { targetArgs } from "./workspace.js";
@@ -316,10 +316,17 @@ export function registerPlannerTools(rt: Runtime): void {
     labels: ["Starting a review", "Started a review"],
     parameters: z.object({
       note: z.string().max(2000).optional().describe("What the reviewer should know, such as what changed since the last review."),
+      reviewer: targetSchema
+        .optional()
+        .describe(
+          "Optional provider, model, or reasoning level override for this review only. Omit by default to use the run's configured reviewer model. A field you omit inherits from the run's reviewer model unless you change provider.",
+        ),
     }),
     async execute(params, ctx) {
       const run = await rt.ensureWorkspace(await rt.requirePlanner(ctx.threadId));
-      const { reviews, skipped } = board.startReview(run.id, params.note?.trim() || null, "planner", run.settings.reviewParts);
+      const override = hasTarget(params.reviewer) ? mergeTarget(run.settings.reviewer, params.reviewer) : null;
+      const reviewTarget = override ?? run.settings.reviewer;
+      const { reviews, skipped } = board.startReview(run.id, params.note?.trim() || null, "planner", run.settings.reviewParts, override);
       const started: string[] = [];
       try {
         if (run.settings.workspace === "worktree" && run.baselineCommit) {
@@ -340,7 +347,7 @@ export function registerPlannerTools(rt: Runtime): void {
             prompt: reviewerBrief(board, run, review),
             title: oneLine(`Review ${run.id}: cycle ${run.cycle}${part}`, 80),
             ...(run.plannerThreadId ? { parentThreadId: run.plannerThreadId, parentNotifications: "stuck" as const } : {}),
-            ...targetArgs(run.settings.reviewer, provider),
+            ...targetArgs(reviewTarget, provider),
             visibility: run.settings.workerVisibility,
             pluginMetadata: { runId: run.id, role: "reviewer", reviewId: review.id },
           });

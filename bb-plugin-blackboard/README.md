@@ -218,7 +218,10 @@ write invalidates that read, so the tab updates while the run works.
 - Worker models rotate across intents, and the reviewer has its own model.
   `blackboard_set_models` and `bb blackboard models <run>` change them while
   the run works. Threads that start later use the new models, and running
-  threads keep theirs.
+  threads keep theirs. Individual intents (`worker` in `blackboard_dispatch`)
+  and reviews (`reviewer` in `blackboard_request_review`) also accept an
+  optional provider, model, or reasoning level override when the user asks to
+  route specific tasks or reviews to a different agent or model.
 - A run completes only after a complete review with no intent, fix, goal,
   constraint, or user hint recorded after it.
 

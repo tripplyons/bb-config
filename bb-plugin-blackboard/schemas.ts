@@ -60,7 +60,20 @@ export const targetSchema = z.object({
   sessionOptions: z.record(z.string(), z.union([z.string(), z.boolean()])).optional(),
 });
 
-export function toTarget(input: z.infer<typeof targetSchema> | undefined): Target {
+export type TargetInput = z.infer<typeof targetSchema>;
+
+export function hasTarget(input: TargetInput | undefined): input is TargetInput {
+  return Boolean(
+    input &&
+      (input.provider ||
+        input.model ||
+        input.reasoningLevel ||
+        input.serviceTier ||
+        (input.sessionOptions && Object.keys(input.sessionOptions).length > 0)),
+  );
+}
+
+export function toTarget(input: TargetInput | undefined): Target {
   return {
     provider: input?.provider ?? null,
     model: input?.model ?? null,
@@ -200,6 +213,11 @@ export const intentSchema = z.object({
     .describe("Blocked, exhausted, or stopped intents to continue. The worker gets each one's handover, and its saved partial changes are applied in the worker's worktree."),
   check: z.boolean().optional().describe("True for an intent that verifies other intents' work; false to force non-check even if the summary starts with Check or Verify."),
   priority: z.number().int().min(1).max(10).optional().describe("Start order among ready intents; higher starts first. Default 5."),
+  worker: targetSchema
+    .optional()
+    .describe(
+      "Optional provider, model, or reasoning level override for this intent's worker only. Omit by default to use the run's configured worker model. A field you omit inherits from the run's worker model unless you change provider.",
+    ),
 });
 
 export const handoverSchema = z.object({
