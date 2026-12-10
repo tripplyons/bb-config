@@ -1,5 +1,6 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { installSuppressThreadEntryFocus } from "./focus";
+import { installComposerHoverExpand } from "./hover";
 import { buildCollapseComposerStyles } from "./styles";
 
 export const STYLE_ATTRIBUTE = "data-bb-auto-collapse-composer";
@@ -19,12 +20,14 @@ export default definePluginApp((app) => {
       target.appendChild(style);
 
       const disposeFocusSuppression = installSuppressThreadEntryFocus(signal);
+      const disposeHoverExpand = installComposerHoverExpand(signal);
 
       let disposed = false;
       const dispose = () => {
         if (disposed) return;
         disposed = true;
         signal.removeEventListener("abort", dispose);
+        disposeHoverExpand();
         disposeFocusSuppression();
         style.remove();
       };
