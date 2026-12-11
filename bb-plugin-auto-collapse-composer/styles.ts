@@ -4,7 +4,7 @@
  *
  * - Scoped to `[data-follow-up-composer]`, so the New Thread composer and
  *   inline queued/sent message editors are never affected.
- * - Stays expanded while pressed (`:active`), while the text editor itself is focused
+ * - Stays expanded while the text editor itself is focused
  *   (`[data-promptbox-editor-content]:focus-within`), or while owning an open
  *   popover/menu (`[data-state="open"]`, `[aria-expanded="true"]`).
  * - Stays expanded while voice recording/transcribing is active
@@ -17,7 +17,7 @@
 export const COLLAPSED_COMPOSER_SELECTOR = [
   "[data-follow-up-composer]",
   ":not(:has([data-promptbox-editor-content]:focus-within))",
-  ":not(:active)",
+  // A press anywhere activates the composer. Expanding then moves Stop before mouseup.
   ':not(:has([data-state="open"], [aria-expanded="true"]))',
   ":has([data-promptbox]:not([data-promptbox-voice-active]))",
   ":has([data-promptbox-editor-content] .ProseMirror > p.is-editor-empty:only-child)",

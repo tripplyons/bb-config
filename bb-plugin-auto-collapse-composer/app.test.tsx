@@ -70,7 +70,7 @@ describe("auto-collapse-composer content script", () => {
       ":not(:has([data-promptbox-editor-content]:focus-within))",
     );
     expect(COLLAPSED_COMPOSER_SELECTOR).not.toContain(":not(:focus-within)");
-    expect(COLLAPSED_COMPOSER_SELECTOR).toContain(":not(:active)");
+    expect(COLLAPSED_COMPOSER_SELECTOR).not.toContain(":active");
     expect(COLLAPSED_COMPOSER_SELECTOR).toContain('[data-state="open"]');
     expect(COLLAPSED_COMPOSER_SELECTOR).toContain('[aria-expanded="true"]');
     expect(COLLAPSED_COMPOSER_SELECTOR).toContain(":not([data-promptbox-voice-active])");
