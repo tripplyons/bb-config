@@ -1,5 +1,6 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
 import { installSuppressThreadEntryFocus } from "./focus";
+import { installComposerPressGuard } from "./press";
 import { buildCollapseComposerStyles } from "./styles";
 
 export const STYLE_ATTRIBUTE = "data-bb-auto-collapse-composer";
@@ -20,12 +21,15 @@ export default definePluginApp((app) => {
 
       const disposeFocusSuppression = installSuppressThreadEntryFocus(signal);
 
+      const disposePressGuard = installComposerPressGuard();
+
       let disposed = false;
       const dispose = () => {
         if (disposed) return;
         disposed = true;
         signal.removeEventListener("abort", dispose);
         disposeFocusSuppression();
+        disposePressGuard();
         style.remove();
       };
 
