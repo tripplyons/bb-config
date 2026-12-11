@@ -1,13 +1,10 @@
-import { HOVER_EXPANDED_ATTR } from "./hover";
-
 /**
  * Selector matching a thread follow-up composer (`[data-follow-up-composer]`)
  * that is both unfocused and empty:
  *
  * - Scoped to `[data-follow-up-composer]`, so the New Thread composer and
  *   inline queued/sent message editors are never affected.
- * - Stays expanded while hovered (`[${HOVER_EXPANDED_ATTR}="true"]`),
- *   pressed (`:active`), while the text editor itself is focused
+ * - Stays expanded while pressed (`:active`), while the text editor itself is focused
  *   (`[data-promptbox-editor-content]:focus-within`), or while owning an open
  *   popover/menu (`[data-state="open"]`, `[aria-expanded="true"]`).
  * - Stays expanded while voice recording/transcribing is active
@@ -19,7 +16,6 @@ import { HOVER_EXPANDED_ATTR } from "./hover";
  */
 export const COLLAPSED_COMPOSER_SELECTOR = [
   "[data-follow-up-composer]",
-  `:not([${HOVER_EXPANDED_ATTR}="true"])`,
   ":not(:has([data-promptbox-editor-content]:focus-within))",
   ":not(:active)",
   ':not(:has([data-state="open"], [aria-expanded="true"]))',

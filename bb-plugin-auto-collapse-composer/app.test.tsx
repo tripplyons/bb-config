@@ -5,7 +5,6 @@ import {
 } from "@get-bb/plugin-sdk/testing/app";
 import { afterEach, describe, expect, it } from "vitest";
 import { STYLE_ATTRIBUTE } from "./app";
-import { HOVER_EXPANDED_ATTR } from "./hover";
 import { buildCollapseComposerStyles, COLLAPSED_COMPOSER_SELECTOR } from "./styles";
 
 afterEach(() => {
@@ -66,7 +65,7 @@ describe("auto-collapse-composer content script", () => {
   it("targets only thread follow-up composers and preserves guard clauses in generated CSS", () => {
     const css = buildCollapseComposerStyles();
     expect(COLLAPSED_COMPOSER_SELECTOR.startsWith("[data-follow-up-composer]")).toBe(true);
-    expect(COLLAPSED_COMPOSER_SELECTOR).toContain(`:not([${HOVER_EXPANDED_ATTR}="true"])`);
+    expect(COLLAPSED_COMPOSER_SELECTOR).not.toContain("hover");
     expect(COLLAPSED_COMPOSER_SELECTOR).toContain(
       ":not(:has([data-promptbox-editor-content]:focus-within))",
     );
