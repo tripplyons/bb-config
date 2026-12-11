@@ -61,8 +61,7 @@ const ARCHIVED_PAGE_SIZE = 50;
 
 /*
  * Tree connector geometry, in rem so it scales with the root font size. All lines are 1px
- * wide. Line segments never overlap: the color is translucent, so an overlap would show as
- * a darker spot.
+ * wide. Apply opacity once to the gutter so the curved elbow and trunk blend as one line.
  */
 /** Horizontal indent per nesting level. */
 const TREE_STEP_REM = 1.25;
@@ -84,7 +83,6 @@ const LEAF_SLOT_REM = 1.25;
 /** The vertical gap between rows (gap-0.5), which lines must bridge. */
 const ROW_GAP_REM = 0.125;
 const TREE_LINE_BG = "bg-muted-foreground/40";
-const TREE_LINE_BORDER = "border-muted-foreground/40";
 
 const SHOW_MORE_CLASS =
   "mt-0.5 flex w-full items-center justify-center rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -265,7 +263,7 @@ const ThreadRow = memo(function ThreadRow({
             aria-hidden="true"
             data-tree-gutter=""
             style={{ width: `${visualDepth * TREE_STEP_REM}rem` }}
-            className="pointer-events-none relative shrink-0 self-stretch select-none"
+            className="pointer-events-none relative shrink-0 self-stretch text-muted-foreground opacity-40 select-none"
           >
             {Array.from(treeGuides, (guide, column) =>
               guide === "1" ? (
@@ -276,7 +274,7 @@ const ThreadRow = memo(function ThreadRow({
                     left: `${column * TREE_STEP_REM + TRUNK_OFFSET_REM}rem`,
                     top: `-${ROW_GAP_REM}rem`,
                   }}
-                  className={cn("absolute bottom-0 w-px", TREE_LINE_BG)}
+                  className="absolute bottom-0 w-px bg-current"
                 />
               ) : null,
             )}
@@ -290,17 +288,16 @@ const ThreadRow = memo(function ThreadRow({
                 height: `calc(${ROW_GAP_REM + TITLE_CENTER_REM}rem + 1px)`,
                 borderBottomLeftRadius: `${ELBOW_RADIUS_REM}rem`,
               }}
-              className={cn("absolute border-b border-l", TREE_LINE_BORDER)}
+              className="absolute border-b border-l border-current"
             />
             {trunkContinues ? (
-              // Starts where the elbow's curve leaves the trunk, so the two do not overlap.
               <span
                 data-tree-line="trunk"
                 style={{
                   left: `${trunkLeftRem}rem`,
-                  top: `calc(${TITLE_CENTER_REM - ELBOW_RADIUS_REM}rem + 1px)`,
+                  top: `-${ROW_GAP_REM}rem`,
                 }}
-                className={cn("absolute bottom-0 w-px", TREE_LINE_BG)}
+                className="absolute bottom-0 w-px bg-current"
               />
             ) : null}
           </div>
