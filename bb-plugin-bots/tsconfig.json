@@ -1,0 +1,25 @@
+{
+  "extends": "../shared/tsconfig.paths.json",
+  "compilerOptions": {
+    "strict": true,
+    "noUnusedLocals": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "node"
+    ],
+    "noEmit": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx"
+  },
+  "include": [
+    "*.ts",
+    "*.tsx"
+  ]
+}

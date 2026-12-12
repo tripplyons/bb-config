@@ -6,6 +6,7 @@
     "__bb__/skills",
     "__bb__/automations"
   ],
+  "sidebar.threadListProvider": "bots/threads",
   "sidebar.visiblePluginPanels": [
     "__bb__/new-thread",
     "__bb__/extensions",

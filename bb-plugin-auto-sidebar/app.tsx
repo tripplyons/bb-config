@@ -1,5 +1,5 @@
 import { definePluginApp } from "@get-bb/plugin-sdk/app";
-import { AutoSidebarThreadList } from "./thread-list";
+import { AutoSidebarThreadList } from "../shared/auto-sidebar/thread-list";
 
 export default definePluginApp((app) => {
   app.slots.experimental_threadList({

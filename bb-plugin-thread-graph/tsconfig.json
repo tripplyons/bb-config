@@ -1,4 +1,5 @@
 {
+  "extends": "../shared/tsconfig.paths.json",
   "compilerOptions": {
     "strict": true,
     "target": "ES2022",
@@ -12,17 +13,6 @@
     "types": [
       "node"
     ],
-    "paths": {
-      "@/*": [
-        "./*"
-      ],
-      "react": [
-        "./node_modules/@types/react"
-      ],
-      "@get-bb/plugin-sdk/app": [
-        "./node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-app.d.ts"
-      ]
-    },
     "noEmit": true,
     "skipLibCheck": false
   },

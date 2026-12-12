@@ -27,6 +27,11 @@ bb theme set tripp
 # User skills
 skills_dir="$(dirname "$theme_dir")/skills"
 mkdir -p "$skills_dir"
+if [ -d "$skills_dir/bb-maxxing" ] && [ -f bb-plugin-bots/skills/bots/SKILL.md ]; then
+  backup=$(mktemp -d "$(dirname "$skills_dir")/retired-skills.XXXXXX")
+  mv "$skills_dir/bb-maxxing" "$backup/"
+  printf 'Saved the old bb-maxxing skill in %s\n' "$backup"
+fi
 for s in skills/*/; do
   [ -d "$s" ] || continue
   name=$(basename "$s")

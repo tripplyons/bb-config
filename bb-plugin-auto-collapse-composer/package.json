@@ -23,7 +23,7 @@
     "build": "bb plugin build"
   },
   "devDependencies": {
-    "@get-bb/plugin-sdk": "0.6.157",
+    "@get-bb/plugin-sdk": "0.6.255",
     "@testing-library/react": "^16.0.0",
     "@types/better-sqlite3": "^7.6.12",
     "@types/node": "^22.0.0",

@@ -1,7 +1,7 @@
 // Gives every thread the memory skill and adds a Memory section to its
 // instructions. Top-level threads also get the start of MEMORY.md, a pointer
 // to the project's page, and any upkeep problems. Child threads, such as
-// Blackboard workers, get a short pointer instead unless a setting says
+// Bots workers, get a short pointer instead unless a setting says
 // otherwise. The memory rules live here, not in bb's custom instructions, so
 // turning the plugin off removes all of it. bb reads the instructions when a provider session starts, so an
 // edit to MEMORY.md reaches a thread at its next session start.
@@ -27,7 +27,7 @@ export default async function plugin(bb: BbPluginApi) {
     childThreads: {
       type: "boolean",
       label: "Add MEMORY.md to child threads too",
-      description: "Child threads, such as Blackboard workers, otherwise get only a pointer to memory.",
+      description: "Child threads, such as Bots workers, otherwise get only a pointer to memory.",
       default: false,
     },
   });

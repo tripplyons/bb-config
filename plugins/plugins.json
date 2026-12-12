@@ -79,8 +79,8 @@
     "source": "builtin:bb-guide",
     "enabled": true
   },
-  "blackboard": {
-    "source": "path:/Users/tripp/projects/bb-config/bb-plugin-blackboard",
+  "bots": {
+    "source": "path:/Users/tripp/projects/bb-config/bb-plugin-bots",
     "enabled": true
   },
   "browser-automation": {

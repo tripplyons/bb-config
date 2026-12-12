@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "paths": {
+      "@/*": [
+        "${configDir}/*"
+      ],
+      "react": [
+        "${configDir}/node_modules/@types/react"
+      ],
+      "react/jsx-runtime": [
+        "${configDir}/node_modules/@types/react/jsx-runtime"
+      ],
+      "@get-bb/plugin-sdk/app": [
+        "${configDir}/node_modules/@get-bb/plugin-sdk/bundled-types/bb-plugin-sdk-app.d.ts"
+      ],
+      "clsx": [
+        "${configDir}/node_modules/clsx"
+      ],
+      "tailwind-merge": [
+        "${configDir}/node_modules/tailwind-merge"
+      ]
+    }
+  }
+}

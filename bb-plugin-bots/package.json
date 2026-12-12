@@ -1,0 +1,48 @@
+{
+  "name": "bb-plugin-bots",
+  "version": "0.1.0",
+  "type": "module",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "Bots",
+    "description": "Coordinate a persistent bot and parallel BB threads in one conversation, with direct handoffs and independent checks.",
+    "branding": {
+      "icon": "Bot"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx"
+  },
+  "dependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/better-sqlite3": "^7.6.12",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "better-sqlite3": "^13.0.3",
+    "clsx": "^2.1.1",
+    "cron-parser": "^5.10.7",
+    "hono": "^4.13.22",
+    "jsdom": "^26.1.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tailwind-merge": "^3.7.3",
+    "typescript": "^5.7.0",
+    "vitest": "^3.1.1"
+  },
+  "description": "Coordinate a persistent bot and parallel BB threads in one conversation, with direct handoffs and independent checks.",
+  "scripts": {
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "build": "bb plugin build"
+  }
+}

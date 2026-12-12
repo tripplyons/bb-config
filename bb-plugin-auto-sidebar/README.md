@@ -9,11 +9,13 @@ A bb plugin that replaces the sidebar thread list with three automatically manag
 - **Previews**: each non-archived row shows the thread's latest assistant reply or thinking under its title, cut to 3 lines, with each reasoning heading on its own line. Working threads refresh every 3 seconds. The code is in `../shared/thread-preview/`, shared with the Thread Graph plugin.
 - **Row actions**: hover **Archive/Unarchive** and **More actions**, right-click context menu, inline rename, drag-to-split, and bb keyboard shortcut targets.
 
+The [Bots plugin](../bb-plugin-bots/README.md) uses this same list with a Bots section above the threads. Select **Bots and threads** in Appearance for that layout. Rebuild both plugins after you edit the shared list.
+
 ## Files
 
 - `app.tsx`: registers the `experimental_threadList` slot (`auto-sidebar`).
-- `thread-list.tsx`: sidebar component, section collapsing/reveal state, pagination, and thread rows.
-- `sidebar-logic.ts`: pure thread grouping, parent/child tree building, reveal resolution, and persisted state validation.
+- `../shared/auto-sidebar/thread-list.tsx`: sidebar component, section collapsing/reveal state, pagination, and thread rows.
+- `../shared/auto-sidebar/sidebar-logic.ts`: pure thread grouping, parent/child tree building, reveal resolution, and persisted state validation.
 - `server.ts`: minimal backend entry required by bb.
 - `sidebar-logic.test.ts` and `app.test.tsx`: unit and component tests.
 - `vitest.config.ts`: dedupes React and the SDK, so tests load one copy of each when they import `../shared`.

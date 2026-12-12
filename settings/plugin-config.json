@@ -25,7 +25,7 @@
     "skillCreator": true,
     "submitPlugin": true
   },
-  "blackboard": {
+  "bots": {
     "parallel": 3,
     "reviewParts": 3,
     "mergeGate": true,
@@ -33,7 +33,6 @@
     "mergeBatch": 8,
     "stallMinutes": 30,
     "checks": "once",
-    "review": true,
     "workerVisibility": "visible",
     "lessons": "adopted",
     "stallNudge": true,

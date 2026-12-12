@@ -1,8 +1,8 @@
 import type {
-  PluginSidebarThread,
   PluginSidebarThreadRowStatus,
 } from "@get-bb/plugin-sdk/app";
 import { describe, expect, it } from "vitest";
+import { makeThread } from "../shared/auto-sidebar/fixture";
 import {
   buildAutoSections,
   collectDescendantThreads,
@@ -13,53 +13,7 @@ import {
   isThreadWorking,
   parsePersistedCollapseState,
   toThreadActionTarget,
-} from "./sidebar-logic";
-
-function makeThread(overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
-  const id = overrides.id ?? "thr_1";
-  return {
-    id,
-    projectId: "proj_1",
-    title: `Thread ${id}`,
-    titleFallback: null,
-    displayTitle: overrides.title ?? `Thread ${id}`,
-    parentThreadId: null,
-    lifecycleOwnerThreadId: null,
-    parentNotifications: "auto",
-    sourceThreadId: null,
-    sectionId: null,
-    originKind: null,
-    originPluginId: null,
-    providerId: "provider_1",
-    status: "idle",
-    runtimeStatus: "idle",
-    queuedWork: "none",
-    hasPendingInteraction: false,
-    activity: {
-      workflows: 0,
-      backgroundAgents: 0,
-      backgroundCommands: 0,
-      planMode: 0,
-    },
-    indicator: "none",
-    indicatorLabel: null,
-    isUnread: false,
-    isPinned: false,
-    pinnedAt: null,
-    pinSortKey: null,
-    isArchived: false,
-    archivedAt: null,
-    href: `/projects/proj_1/threads/${id}`,
-    isHidden: false,
-    environment: null,
-    host: null,
-    createdAt: 1000,
-    updatedAt: 1000,
-    lastReadAt: null,
-    latestAttentionAt: 1000,
-    ...overrides,
-  };
-}
+} from "../shared/auto-sidebar/sidebar-logic";
 
 describe("isThreadWorking", () => {
   it("returns true for running execution and runtime statuses", () => {
@@ -366,6 +320,7 @@ describe("toThreadActionTarget & parsePersistedCollapseState", () => {
     );
     expect(withNullEnvId.environment).toBeNull();
 
+    const ready = { id: "env_1", path: "/repo", status: "ready", hostLifecycle: "active" } as const;
     const withEnv = toThreadActionTarget(
       makeThread({
         id: "thr_3",
@@ -379,8 +334,9 @@ describe("toThreadActionTarget & parsePersistedCollapseState", () => {
           workspaceDisplayKind: "other",
         },
       }),
+      ready,
     );
-    expect(withEnv.environment).toEqual({ id: "env_1", path: "/repo" });
+    expect(withEnv.environment).toEqual(ready);
   });
 
   it("validates untrusted JSON and falls back safely", () => {

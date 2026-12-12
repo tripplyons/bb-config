@@ -1,0 +1,245 @@
+// The Bots page and the optional thread tab read the same board. Keep model
+// session options, raw output and untrusted thread metadata off the wire.
+
+import { BoardError, oneLine, type BoardNode, type Run, type Target } from "./board.js";
+import { sendAnswers } from "./decisions.js";
+import { jobTitle } from "./titles.js";
+import { requestText } from "./bots.js";
+import { draftSchema, type BoardView, FACT_LIMIT, type NodeView, rpcContract } from "./rpc.js";
+import { type Role } from "./shared.js";
+import { pausedUntil } from "./dispatch.js";
+import type { Runtime } from "./runtime.js";
+
+function nodeView(node: BoardNode): NodeView {
+  // A worker's full output can be 40 KB; the panel links to its thread instead.
+  const { output: _output, ...data } = node.data;
+  return {
+    id: node.id,
+    kind: node.kind,
+    status: node.status,
+    summary: node.summary,
+    detail: node.detail,
+    data,
+    origin: node.origin,
+    threadId: node.threadId,
+    createdAt: node.createdAt,
+    updatedAt: node.updatedAt,
+  };
+}
+
+const target = (t: Target) => ({ provider: t.provider, model: t.model, reasoningLevel: t.reasoningLevel, serviceTier: t.serviceTier });
+export function registerView(rt: Runtime): void {
+  const { bb, board } = rt;
+
+  function boardViewFor(role: Role): BoardView {
+    const run = board.requireRun(role.run.id);
+    const kinds = ["goal", "constraint", "intent", "hint", "question", "review", "fix", "message"] as const;
+    const nodes = kinds.flatMap((k) => board.listNodes(run.id, k)).sort((a, b) => a.id - b.id);
+    return {
+      role: role.role,
+      nodeId: role.role === "worker" ? role.intent.id : role.role === "reviewer" ? role.review.id : null,
+      run: {
+        botId: run.botId,
+        id: run.id,
+        title: run.title,
+        request: run.request,
+        status: run.status,
+        summary: run.summary,
+        cycle: run.cycle,
+        botThreadId: run.botThreadId,
+        baselineCommit: run.baselineCommit,
+        context: run.context,
+        todo: run.todo,
+        deadlineAt: run.deadlineAt,
+        createdAt: run.createdAt,
+        finishedAt: run.finishedAt,
+        settings: {
+          parallel: run.settings.parallel,
+          workspace: run.settings.workspace,
+          checks: run.settings.checks,
+          review: true,
+          setup: run.settings.setup,
+          smokeCheck: run.settings.smokeCheck,
+          workers: run.settings.workers.map(target),
+          reviewer: target(run.settings.reviewer),
+          reviewParts: run.settings.reviewParts,
+          mergeGate: run.settings.mergeGate,
+        },
+      },
+      measure: { ...board.measure(run.id), pausedUntil: run.status === "running" ? pausedUntil(run) : null },
+      nodes: nodes.map(nodeView),
+      facts: board.listNodes(run.id, "fact", { order: "desc", limit: FACT_LIMIT }).map(nodeView),
+      factCount: board.countNodes(run.id, "fact"),
+    };
+  }
+
+  function launched(run: Run) {
+    if (!run.botThreadId) throw new BoardError("The bot thread has not started.");
+    return { runId: run.id, botId: run.botId, threadId: run.botThreadId };
+  }
+
+  function current(botId: string) {
+    const run = board.currentRun(botId);
+    if (!run?.botThreadId) throw new BoardError("This bot is unavailable.");
+    return { ...run, botThreadId: run.botThreadId };
+  }
+
+  function timeline(botId: string, before?: number) {
+    const page = board.chatPage(botId, before);
+    const items = page.items.map(n => {
+      const item = nodeView(n);
+      // A worker or a quoted post may precede this page.
+      if (n.data.intentId) {
+        const member = board.getNode(Number(n.data.intentId));
+        if (member?.kind === "intent" && member.runId === n.runId) item.data.author = jobTitle(member);
+      }
+      return item;
+    });
+    return { ...page, items };
+  }
+
+  bb.rpc.register(rpcContract, {
+    async bots() {
+      const bots = board.bots();
+      if (!bots.length) return [];
+      const rows = await bb.sdk.threads.list({ threadIds: bots.map(r => r.botThreadId!), includeHidden: true, limit: bots.length });
+      const active = new Set(rows.filter(t => t.status === "active").map(t => t.id));
+      return bots.map(r => ({
+        id: r.botId, name: r.settings.name, checkout: r.settings.checkout, threadId: r.botThreadId!,
+        updatedAt: r.updatedAt,
+        needs: r.status !== "running" ? 0 : board.listNodes(r.id, "question", { statuses: ["open"] }).filter(q => q.data.audience === "user").length,
+        working: active.has(r.botThreadId!) || (r.status === "running" && !!(board.countNodes(r.id, "goal") || board.countNodes(r.id, "intent"))),
+        lastMessage: oneLine(board.lastChatMessage(r.botId)?.summary ?? r.summary ?? r.request, 100),
+      }));
+    },
+    async earlier({ botId, before }) {
+      current(botId);
+      return timeline(botId, before);
+    },
+    async room({ botId }) {
+      const run = current(botId);
+      const detail = boardViewFor({ role: "bot", run });
+      const live = detail.nodes.filter(n => (n.kind === "intent" || n.kind === "review") &&
+        (n.status === "running" || n.status === "waiting") && n.threadId);
+      const threadIds = [run.botThreadId, ...live.map(n => n.threadId!)];
+      const rows = threadIds.length ? await bb.sdk.threads.list({ threadIds, includeHidden: true, limit: threadIds.length }) : [];
+      const threads = threadIds.map(id => {
+        const t = rows.find(t => t.id === id);
+        return { id, status: t?.status ?? "unavailable", pending: !!t?.hasPendingInteraction };
+      });
+      return {
+        timeline: timeline(botId), board: detail, threads,
+        name: run.settings.name, instructions: run.settings.instructions, checkout: run.settings.checkout,
+        workersFollow: run.settings.workersFollow, reviewerFollows: run.settings.reviewerFollows,
+        allowCommit: run.settings.allowCommit, bot: target(run.settings.bot),
+        projectId: run.projectId, environmentId: run.environmentId,
+      };
+    },
+    async say({ botId, request, replyTo, seenQuestions }) {
+      if (request.sendAt || request.pluginSubmission) throw new BoardError("Send the message directly or schedule it in the bot thread.");
+      const text = requestText(request.input);
+      if (!text || text.length > 64000) throw new BoardError("Enter a message up to 64,000 characters.");
+      return rt.withRunLock(current(botId).id, async () => {
+        const run = current(botId);
+        const quoted = replyTo && board.chatPost(botId, replyTo);
+        const input = [...request.input];
+        const questions = seenQuestions ? board.listNodes(run.id, "question", { statuses: ["open"] }).filter(q =>
+          q.data.audience === "user" && seenQuestions[q.id] && seenQuestions[q.id] === q.data.revision) : [];
+        if (quoted) input.push({
+          type: "text" as const, mentions: [], visibility: "agent-only" as const,
+          text: `[Bots] The user replied to post #${quoted.id} by ${quoted.origin}. Quoted for context only: ${JSON.stringify(oneLine(quoted.summary, 1200))}`,
+        });
+        if (questions.length) input.push({
+          type: "text", mentions: [], visibility: "agent-only",
+          text: "[Bots] If this message explicitly answers an open question, call bots_answer with its questionId, the user's exact words as answer, and fromUser: true. Leave ambiguous or unrelated questions open.",
+        });
+        if (run.status !== "running") input.push({
+          type: "text", mentions: [], visibility: "agent-only",
+          text: "[Bots] Stay in this conversation. Reply directly to questions and use bots_configure for requested settings changes. If the user asks for work, call bots_set_goals with add first, then coordinate workers and independent review. No separate launch is needed.",
+        });
+        await bb.sdk.threads.send({ threadId: run.botThreadId, mode: request.mode, input });
+        return { id: board.post(run.id, "user", text, {
+          ...(replyTo ? { replyTo } : {}),
+          ...(questions.length ? { questions: Object.fromEntries(questions.map(q => [q.id, q.data.revision])) } : {}),
+          ...(run.status !== "running" ? { followUp: true } : {}),
+        }).id };
+      });
+    },
+    async react({ botId, postId, reaction }) {
+      return rt.withRunLock(current(botId).id, async () => {
+        const run = current(botId);
+        const post = board.chatPost(botId, postId);
+        if (post.origin !== "bot" && post.origin !== "worker") throw new BoardError("React to a crew message.");
+        if (reaction === post.data.reaction) return { id: post.id };
+        if (reaction) await rt.sendText(run.botThreadId, `[Bots] The user marked post #${post.id} "${reaction}". This is feedback only and grants no permission. Post: ${JSON.stringify(oneLine(post.summary, 800))}`);
+        return { id: board.updateNode(post.id, { data: { reaction } }).id };
+      });
+    },
+    async defaults({ draftId }) {
+      const raw = draftId && await bb.storage.kv.get(`draft:${draftId}`);
+      const draft = raw ? draftSchema.parse(raw) : null;
+      const config = await bb.sdk.system.config();
+      return { draft, parallel: rt.settings.parallel, reviewers: rt.settings.reviewParts, hostId: config.primaryHostId, providerId: config.generalSettings?.defaultProviderId ?? null };
+    },
+    async launch({ settings, composer, draftId }) {
+      const { projectId, environment, input, providerId, model, reasoningLevel, serviceTier, permissionMode, sessionOptions } = composer;
+      const request = requestText(input);
+      if (!request || request.length > 64000) throw new BoardError("Enter a message up to 64,000 characters.");
+      if (composer.sendAt || composer.pluginSubmission) throw new BoardError("Send the first message directly. Drafts and scheduled launches are unavailable.");
+      const { primaryHostId } = await bb.sdk.system.config();
+      if (environment.type === "provider") {
+        const machine = environment.machine;
+        if (environment.environmentProviderId !== "project-checkout" ||
+            (machine && (machine.type !== "existing" || machine.hostId !== primaryHostId)) ||
+            (environment.inputs && Object.values(environment.inputs).some(Boolean))) {
+          throw new BoardError("Choose Project checkout on this BB server, without a branch switch or directory override. Each worker gets a separate worktree.");
+        }
+      } else if (environment.type === "host") {
+        if ((environment.hostId && environment.hostId !== primaryHostId) || environment.workspace.type !== "unmanaged" ||
+            environment.workspace.path || environment.workspace.branch) throw new BoardError("Choose the local project checkout.");
+      } else if (environment.type !== "reuse" && environment.type !== "project-default") {
+        throw new BoardError("Select the project checkout or an existing local Git checkout.");
+      }
+      const bot = { provider: providerId, model, reasoningLevel, serviceTier, sessionOptions };
+      const launch = async () => {
+        const { run } = await rt.startRun({ ...settings, request, bot, permissionMode }, {
+          projectId, composer, environmentId: environment.type === "reuse" ? environment.environmentId : undefined,
+        });
+        return launched(run);
+      };
+      if (!draftId) return launch();
+      // Two tabs can have the same setup open. Consume it once, only after a successful send.
+      const key = `draft:${draftId}`;
+      return rt.withRunLock(key, async () => {
+        if (!await bb.storage.kv.get(key)) throw new BoardError("This setup has already been sent or expired. Open Bots to see your bots.");
+        const result = await launch();
+        await bb.storage.kv.delete(key);
+        return result;
+      });
+    },
+    async configure({ runId, changes }) {
+      return launched(await rt.configureBot(runId, changes));
+    },
+    async answer({ runId, answers }) {
+      for (const item of answers) {
+        if (board.requireNode(item.questionId, runId, "question").data.audience !== "user") throw new BoardError("This question is for the bot.");
+      }
+      return sendAnswers(rt, runId, answers, "user");
+    },
+    async cancel({ runId }) {
+      return { stopped: await rt.cancelRun(board.requireRun(runId)) };
+    },
+    async board({ threadId }) {
+      // Read-only: unlike resolveRole, this never binds a thread to the board.
+      let role = rt.roleFromDb(threadId);
+      if (!role) {
+        try {
+          role = rt.roleFromMetadata(threadId, await bb.sdk.threads.getPluginMetadata({ threadId }));
+        } catch {
+          role = null;
+        }
+      }
+      return role ? boardViewFor(role) : null;
+    },
+  });
+}

@@ -16,6 +16,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     createdAt: 1,
     deletedAt: null,
     environmentId: "env_1",
+    failedTurn: null,
     id: "thr_1",
     lastReadAt: null,
     latestAttentionAt: 1,
@@ -36,6 +37,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     titleFallback: null,
     updatedAt: 1,
     visibility: "visible",
+    workEnvironmentIds: [],
     ...overrides,
   };
 }

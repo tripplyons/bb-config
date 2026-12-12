@@ -1,54 +1,8 @@
 // @vitest-environment jsdom
-import type { PluginSidebarThread } from "@get-bb/plugin-sdk/app";
+import { makeThread } from "../shared/auto-sidebar/fixture";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { cleanup, fireEvent, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-
-function makeThread(overrides: Partial<PluginSidebarThread> = {}): PluginSidebarThread {
-  const id = overrides.id ?? "thr_1";
-  return {
-    id,
-    projectId: "proj_1",
-    title: `Thread ${id}`,
-    titleFallback: null,
-    displayTitle: overrides.title ?? `Thread ${id}`,
-    parentThreadId: null,
-    lifecycleOwnerThreadId: null,
-    parentNotifications: "auto",
-    sourceThreadId: null,
-    sectionId: null,
-    originKind: null,
-    originPluginId: null,
-    providerId: "provider_1",
-    status: "idle",
-    runtimeStatus: "idle",
-    queuedWork: "none",
-    hasPendingInteraction: false,
-    activity: {
-      workflows: 0,
-      backgroundAgents: 0,
-      backgroundCommands: 0,
-      planMode: 0,
-    },
-    indicator: "none",
-    indicatorLabel: null,
-    isUnread: false,
-    isPinned: false,
-    pinnedAt: null,
-    pinSortKey: null,
-    isArchived: false,
-    archivedAt: null,
-    href: `/projects/proj_1/threads/${id}`,
-    isHidden: false,
-    environment: null,
-    host: null,
-    createdAt: 1000,
-    updatedAt: 1000,
-    lastReadAt: null,
-    latestAttentionAt: 1000,
-    ...overrides,
-  };
-}
 
 afterEach(() => {
   cleanup();
@@ -93,7 +47,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate,
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",
@@ -150,7 +104,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",
@@ -193,7 +147,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       { pluginId: "auto-sidebar", sidebarThreads: { status: "ready", threads: [archived] } },
     );
@@ -236,7 +190,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",
@@ -262,7 +216,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",
@@ -294,7 +248,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",
@@ -328,7 +282,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate,
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",
@@ -423,7 +377,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",
@@ -503,7 +457,7 @@ describe("auto-sidebar thread list slot", () => {
         activeProjectId: null,
         isCompactViewport: false,
         onNavigate: () => {},
-        searchQuery: "",
+        experimental_scrollElement: document.createElement("div"),
       },
       {
         pluginId: "auto-sidebar",

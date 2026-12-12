@@ -1,0 +1,370 @@
+// @vitest-environment jsdom
+import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, waitFor } from "@testing-library/react";
+import type { BoardView, NodeView, Room } from "./rpc";
+
+const now = Date.now();
+let nextId = 0;
+
+function node(kind: NodeView["kind"], summary: string, extra: Partial<NodeView> = {}): NodeView {
+  nextId += 1;
+  return { id: nextId, kind, status: "open", summary, detail: null, data: {}, origin: "bot", threadId: null, createdAt: now, updatedAt: now, ...extra };
+}
+
+function view(): BoardView {
+  nextId = 0;
+  const goal = node("goal", "Build under 10s", { status: "met", data: { proof: { reason: "6.2s < 10s", evidence: [9] } } });
+  const open = node("goal", "CI stays green");
+  const running = node("intent", "Enable incremental builds", { status: "running", threadId: "thr_2", data: { writes: ["src/build"], cycle: 1 } });
+  const unmerged = node("intent", "Rewrite the bundler", {
+    status: "unmerged",
+    threadId: "thr_3",
+    data: { files: ["src/build/bundle.ts"], integrationError: "patch does not apply: src/build/bundle.ts" },
+  });
+  const done = node("intent", "Measure the build", {
+    status: "done",
+    createdAt: now - 400_000,
+    data: {
+      report: "Type checking takes 9s.",
+      shares: ["package.json"],
+      firstStartedAt: now - 396_000,
+      mergingAt: now - 96_000,
+      finishedAt: now - 75_000,
+      integratedAt: now - 75_000,
+      gateFailures: 1,
+      usage: { total: 48_500, input: 48_000, cached: 0, output: 500 },
+    },
+  });
+  const question = node("question", "May I upgrade TypeScript?", { origin: "intent #3", data: { intentId: 3, audience: "user" } });
+  const forBot = node("question", "Is the CI config in scope?", { origin: "intent #3", data: { intentId: 3, audience: "bot" } });
+  const exhausted = node("intent", "Port the parser", {
+    status: "exhausted",
+    data: { report: "Half ported.", handover: { nextTask: "Port parseBlock", state: "parseInline is done." } },
+  });
+  const continuing = node("intent", "Finish porting the parser", { status: "queued", data: { continues: [exhausted.id] } });
+  const urgent = node("hint", "The cache step is never reached", { status: "active", origin: "intent #3", data: { intentId: 3, urgent: true } });
+  const message = node("message", "Keep the route name GET /v2/items", { status: "sent", origin: "intent #3", data: { fromIntent: 3, toIntent: 4 } });
+  const review = node("review", "Cycle 1 review", {
+    status: "revise",
+    threadId: "thr_4",
+    data: {
+      cycle: 1,
+      feedback: "CI fails on the cache step.",
+      checks: [
+        { verdict: "pass", kind: "behavior", evidence: "real 6.1s", commands: [{ command: "time pnpm build", exitCode: 0 }] },
+        { verdict: "fail", kind: "behavior", evidence: "CI job 12 failed" },
+      ],
+    },
+  });
+  const merging = node("intent", "Add the cache step", { status: "merging", threadId: "thr_5", data: { writes: ["ci.yml"], mergingAt: now } });
+  const partOne = node("review", "Cycle 2 review, part 1 of 2", { status: "running", threadId: "thr_6", data: { cycle: 2, part: 1, parts: 2, goalIds: [1] } });
+  partOne.data.group = partOne.id;
+  const partTwo = node("review", "Cycle 2 review, part 2 of 2", {
+    status: "complete",
+    threadId: "thr_7",
+    data: { cycle: 2, part: 2, parts: 2, group: partOne.id, goalIds: [2], feedback: "CI is green.", checks: [{ verdict: "pass", kind: "behavior", evidence: "job 14 passed", commands: [{ command: "gh run view 14", exitCode: 0 }] }] },
+  });
+  const fact = node("fact", "Type checking takes 9s of 12s", { data: { confidence: "observed", source: "tool_output", intentId: 5 } });
+  return {
+    role: "worker",
+    nodeId: unmerged.id,
+    run: {
+      botId: "c1",
+      id: "r1",
+      title: "Make the build faster",
+      request: "Make the build faster",
+      status: "running",
+      summary: null,
+      cycle: 2,
+      botThreadId: "thr_1",
+      baselineCommit: "0123456789abcdef",
+      context: null,
+      todo: [],
+      deadlineAt: null,
+      createdAt: now - 5 * 60_000,
+      finishedAt: null,
+      settings: {
+        parallel: 3,
+        workspace: "worktree",
+        checks: "once",
+        review: true,
+        setup: null,
+        smokeCheck: "pnpm typecheck",
+        workers: [{ provider: "acp-opencode", model: "opencode-go/glm-5.3-flash", reasoningLevel: null }],
+        reviewer: { provider: null, model: null, reasoningLevel: null },
+        reviewParts: 3,
+        mergeGate: true,
+      },
+    },
+    measure: {
+      botTurns: 4,
+      botNotices: 2,
+      botTokens: 120_000,
+      workerTokens: 48_500,
+      reviewerTokens: 9_000,
+      measured: 3,
+      started: 4,
+      medianQueued: 4_000,
+      medianWorked: 300_000,
+      medianMerge: 21_000,
+      gateFailures: 1,
+      syncs: 2,
+      gateChecks: 3,
+      gateLanded: 5,
+      gateBisects: 1,
+      stalls: 1,
+      backoffs: 2,
+      contended: [{ path: "src/index.ts", merges: 2, conflicts: 1, intents: [4, 5] }],
+      pausedUntil: null,
+    },
+    nodes: [goal, open, running, unmerged, done, question, forBot, exhausted, continuing, urgent, message, review, merging, partOne, partTwo],
+    facts: [fact],
+    factCount: 1,
+  };
+}
+
+async function tab() {
+  const app = await loadPluginApp(() => import("./app"));
+  const registration = app.tabs.find((t) => t.id === "board");
+  expect(registration).toBeDefined();
+  return registration!;
+}
+
+describe("Board tab", () => {
+  it("registers a fixed thread tab", async () => {
+    const registration = await tab();
+    expect(registration).toMatchObject({ title: "Board", availability: "fixed", context: { kind: "thread" } });
+  });
+
+  it("renders the run's sections and highlights the thread's own intent", async () => {
+    const registration = await tab();
+    const slot = renderSlot(registration as never, { threadId: "thr_3", environment: null } as never, { rpc: { board: () => view() } });
+    await slot.findByText("Make the build faster");
+    expect(slot.getByText("1 of 2 goals met")).toBeTruthy();
+    expect(slot.getByText("6.2s < 10s")).toBeTruthy();
+    expect(slot.getByText(/works on the highlighted intent/)).toBeTruthy();
+    expect(slot.getByText("Worktrees from 0123456")).toBeTruthy();
+    expect(slot.getByText("6 total, up to 3 workers at once")).toBeTruthy();
+    // The merge queue, an intent's cost, and the run's measured cost.
+    expect(slot.getByText("In the merge queue")).toBeTruthy();
+    expect(slot.getByText("Queued 4 s, worked 5 min, merge 21 s, 49k tokens")).toBeTruthy();
+    expect(slot.getByText("The smoke check failed on its patch once before the checkout")).toBeTruthy();
+    expect(slot.getByText("Shares package.json with other intents")).toBeTruthy();
+    expect(slot.getByText("4 turns, 2 messages from the plugin, 120k tokens")).toBeTruthy();
+    expect(slot.getByText("49k workers, 9.0k reviewers (3 of 4 threads reported)")).toBeTruthy();
+    expect(slot.getByText("Queued 4 s, worked 5 min, merge 21 s")).toBeTruthy();
+    expect(slot.getByText("3 checks for 5 patches, 1 failure caught, 2 syncs, 1 batch split")).toBeTruthy();
+    expect(slot.getByText("1 stalled worker, 2 pauses of dispatch")).toBeTruthy();
+    expect(slot.getByText(/1 conflict, 2 merges/)).toBeTruthy();
+    expect(slot.getByText(/Required, one check intent per cycle, up to 3 reviewers/)).toBeTruthy();
+    // A split review shows each part with the goals it judges.
+    expect(slot.getByText("Cycle 2, part 1 of 2")).toBeTruthy();
+    expect(slot.getByText("Judges goals #1")).toBeTruthy();
+    expect(slot.getByText("job 14 passed").parentElement!.textContent).toContain("CI stays green");
+    expect(slot.getByText("glm-5.3-flash (acp-opencode)")).toBeTruthy();
+    expect(slot.getByText("Bot's provider default")).toBeTruthy();
+    expect(slot.getByText("Enable incremental builds")).toBeTruthy();
+    // Errors from the server are capitalized for display.
+    expect(slot.getByText("Patch does not apply: src/build/bundle.ts")).toBeTruthy();
+    expect(slot.getByText("May I upgrade TypeScript?")).toBeTruthy();
+    // A question names who answers it.
+    expect(slot.getByText("Answer in Bots.")).toBeTruthy();
+    expect(slot.getByText("The bot answers this one.")).toBeTruthy();
+    expect(slot.getByText("Handover, next step: Port parseBlock")).toBeTruthy();
+    expect(slot.getByText("Continues #8")).toBeTruthy();
+    expect(slot.getByText("Intent #3, urgent")).toBeTruthy();
+    expect(slot.getByText("Keep the route name GET /v2/items")).toBeTruthy();
+    expect(slot.getByText("Intent #3 to #4")).toBeTruthy();
+    expect(slot.getByText("CI fails on the cache step.")).toBeTruthy();
+    // Only the newest review shows its checks.
+    expect(slot.getByText(/gh run view 14 → 0/)).toBeTruthy();
+    expect(slot.queryByText(/time pnpm build → 0/)).toBeNull();
+    expect(slot.getByText("Type checking takes 9s of 12s")).toBeTruthy();
+    expect(slot.getByText("Intent #5")).toBeTruthy();
+    expect(slot.inspection.rpcCalls[0]).toMatchObject({ method: "board", input: { threadId: "thr_3" } });
+
+    // Live intents sort before unmerged and done ones; the thread's own intent is highlighted.
+    const rows = [...slot.container.querySelectorAll("li")].map((li) => li.textContent ?? "");
+    const order = ["Enable incremental builds", "Rewrite the bundler", "Measure the build"].map((t) => rows.findIndex((r) => r.startsWith(t)));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(slot.getByText("Rewrite the bundler").closest("button")!.className).toContain("bg-accent");
+
+    slot.getByText("Rewrite the bundler").closest("button")!.click();
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({ threadId: "thr_3" });
+    slot.getByText("Open bot").click();
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({ threadId: "thr_1" });
+  });
+
+  it("says when the thread is not part of a run", async () => {
+    const registration = await tab();
+    const slot = renderSlot(registration as never, { threadId: "thr_9", environment: null } as never, { rpc: { board: () => null } });
+    await slot.findByText("This thread is not part of a Bots run.");
+  });
+});
+
+function conversation(): Room {
+  const board = view();
+  board.nodes = [
+    node("intent", "Check build", {id: 5, data:{name:"Build Engineer"}, threadId:"thr_2", status:"running"}),
+  ];
+  board.role = "bot";
+  board.nodeId = null;
+  return {
+    board, name: "Release Engineer", instructions: "", bot: { provider:"codex", model:"gpt-6.3-astra", reasoningLevel:"low" },
+    projectId: "proj_1", environmentId: "env_1", allowCommit: false, checkout: "/tmp/demo",
+    workersFollow:true, reviewerFollows:true,
+    timeline: {first:{text:board.run.request, at:board.run.createdAt}, before:null, items:[...board.nodes, node("post", "Fixed in the patch", {id: 40, threadId:"thr_2", origin:"worker", data: {intentId:5, versions: ["Checking the patch"]}})]},
+    threads: [{id:"thr_1", status:"active", pending:false}, {id:"thr_2",status:"active",pending:true}],
+  };
+}
+const page = async (subPath: string, rpc: Record<string,(input: unknown) => unknown>) => {
+  const app = await loadPluginApp(() => import("./app"));
+  const nav = app.navPanels.find(p => p.path === "chat")!;
+  expect(nav).toMatchObject({ title:"Bots" });
+  return renderSlot(nav, {subPath}, {rpc});
+};
+
+describe("bot conversations", () => {
+  beforeEach(() => { localStorage.clear(); });
+
+  it("launches only when setup is submitted, with no undefined fields in the BB request", async () => {
+    const launch = vi.fn().mockResolvedValue({ botId:"c1", runId:"r1", threadId:"thr_1" });
+    const slot = await page("new", {
+      defaults: () => ({draft:null, hostId:"host_1",providerId:"codex",parallel:3,reviewers:3}),
+      launch,
+    });
+    await slot.findByText("New bot");
+    expect(slot.inspection.rpcCalls[0]?.input).toStrictEqual({});
+    fireEvent.change(slot.getByPlaceholderText("e.g. Release Engineer"),{target:{value:"Release Engineer"}});
+    fireEvent.click(slot.getByLabelText("Decrease crew cap"));
+    expect(slot.getByLabelText("Crew cap").textContent).toBe("2");
+    expect(slot.getByLabelText("Reviewers").textContent).toBe("2");
+    fireEvent.change(slot.getByTestId("bb-new-thread-composer-input"),{target:{value:"Fix the build"}});
+    expect(launch).not.toHaveBeenCalled();
+    fireEvent.click(slot.getByTestId("bb-new-thread-composer-submit"));
+    await waitFor(() => expect(launch).toHaveBeenCalledTimes(1));
+    const payload = launch.mock.calls[0]![0];
+    expect(payload).toStrictEqual(JSON.parse(JSON.stringify(payload)));
+    expect(payload).toMatchObject({settings:{ name:"Release Engineer", parallel:2, reviewers:2, allowCommit:false },
+      composer:{environment:{type:"host",hostId:"host_1"}, input:[{text:"Fix the build"}]}});
+    await waitFor(() => expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({path:"chat",options:{subPath:"c1",replace:true}}));
+    slot.lifecycle.unmount();
+  });
+
+  it("quotes a worker and routes the reply and a settings edit to the active bot", async () => {
+    const state = conversation();
+    const say = vi.fn().mockResolvedValue({id:41});
+    const configure = vi.fn().mockResolvedValue({runId:"r1", botId:"c1",threadId:"thr_new"});
+    const slot = await page("c1", {room:()=>state, say, configure});
+    await slot.findByText("Fixed in the patch");
+    expect(slot.inspection.rpcCalls[0]?.input).toStrictEqual({botId:"c1"});
+    fireEvent.click(slot.getByText(/Build Engineer needs you/));
+    expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({threadId:"thr_2"});
+    fireEvent.click(slot.getByText("Edited"));
+    expect(slot.getByText("Checking the patch")).toBeTruthy();
+    fireEvent.click(slot.getByLabelText("Reply with quote"));
+    fireEvent.change(slot.getByTestId("bb-follow-up-composer-input"),{target:{value:"Run the test"}});
+    fireEvent.click(slot.getByText("Steer"));
+    await waitFor(()=>expect(say).toHaveBeenCalled());
+    expect(say.mock.calls[0]![0]).toMatchObject({botId:"c1",replyTo:40,request:{mode:"steer-if-active",input:[{text:"Run the test"}]}});
+    fireEvent.click(slot.getByLabelText("Settings"));
+    fireEvent.change(slot.getByLabelText("Model"),{target:{value:"different-model"}});
+    fireEvent.click(slot.getByText("Apply execution selection"));
+    fireEvent.click(slot.getByText("Save and switch"));
+    await waitFor(()=>expect(configure).toHaveBeenCalled());
+    expect(configure.mock.calls[0]![0]).toEqual({runId:"r1",changes:{bot:{provider:"codex",model:"different-model",reasoningLevel:"low"}}});
+    slot.lifecycle.unmount();
+  });
+
+  it("lets the user type normally while the bot waits for a decision", async () => {
+    const state = conversation();
+    const q = node("question", "Which shortcut?", {id: 51, data:{audience:"user",title:"Shortcut",revision:2}});
+    state.board.nodes.push(q);
+    state.timeline.items.push(q);
+    const say = vi.fn().mockResolvedValue({id:52});
+    const slot = await page("c1",{room:()=>state,say});
+    await slot.findByText("Which shortcut?");
+    const input = slot.getByTestId("bb-follow-up-composer-input");
+    fireEvent.change(input,{target:{value:"Use Cmd+1"}});
+    fireEvent.click(slot.getByTestId("bb-follow-up-composer-submit"));
+    await waitFor(() => expect(say).toHaveBeenCalledTimes(1));
+    expect(say.mock.calls[0]![0]).toMatchObject({botId:"c1",seenQuestions:{51:2},request:{input:[{text:"Use Cmd+1"}]}});
+    slot.lifecycle.unmount();
+  });
+
+  it("keeps decisions across reloads, invalidates only changed drafts, and sends selected answers together", async () => {
+    const state = conversation();
+    const q = (id: number, title: string) => node("question", title, {id, data:{
+      audience:"user", title, choices:[{label:"First"},{label:"Second"}], revision:1,
+    }});
+    const one = q(100, "Package name");
+    const two = q(101, "Export name");
+    state.board.nodes.push(one,two);
+    state.timeline.items.push(one,two);
+    const answer = vi.fn().mockResolvedValue({sent:[100,101],errors:[]});
+    const load = async () => {
+      const slot = await page("c1",{room:()=>state,answer});
+      const needs = await slot.findByText(/Needs you · 2/);
+      expect(slot.getByTestId("bb-follow-up-composer-input")).toBeTruthy();
+      fireEvent.click(needs);
+      await slot.findByText("Save & next");
+      return slot;
+    };
+    const slot = await load();
+    fireEvent.click(slot.getByText("First"));
+    fireEvent.click(slot.getByText("Save & next"));
+    fireEvent.change(slot.getByLabelText("Custom answer"), {target:{value:"custom"}});
+    expect(slot.getByText("Send 2 answers")).toBeTruthy();
+    slot.lifecycle.unmount();
+    one.data.revision = 2;
+    const reopened = await load();
+    expect(reopened.getByText("Send 1 answer")).toBeTruthy();
+    fireEvent.click(reopened.getByText("Second"));
+    fireEvent.click(reopened.getByText("Send 2 answers"));
+    await waitFor(()=>expect(answer).toHaveBeenCalled());
+    expect(answer.mock.calls[0]![0]).toEqual({runId:"r1",answers:[
+      {questionId:100,revision:2,answer:"Second"}, {questionId:101,revision:1,answer:"custom"},
+    ]});
+    reopened.lifecycle.unmount();
+  });
+
+  it("keeps one composer after review, with the commit choice only in settings", async () => {
+    const state = conversation();
+    state.board.run.status = "complete";
+    state.threads = [{id:"thr_1",status:"idle",pending:false}];
+    const say = vi.fn().mockResolvedValue({id:41});
+    const configure = vi.fn().mockResolvedValue({runId:"r1",botId:"c1",threadId:"thr_1"});
+    const slot = await page("c1", {room:()=>state,say,configure});
+    const composer = await slot.findByTestId("bb-follow-up-composer-input");
+    expect(slot.container.textContent).not.toMatch(/task complete|new task|allow one commit|task history/i);
+    expect(slot.queryByRole("button", {name:"Message"})).toBeNull();
+    expect(slot.queryByLabelText("Crew")).toBeNull();
+    fireEvent.change(composer,{target:{value:"Try again"}});
+    fireEvent.click(slot.getByTestId("bb-follow-up-composer-submit"));
+    await waitFor(()=>expect(say).toHaveBeenCalledTimes(1));
+    expect(say.mock.calls[0]![0]).toMatchObject({botId:"c1",request:{input:[{text:"Try again"}]}});
+    expect(slot.inspection.navigateCalls).toHaveLength(0);
+    fireEvent.click(slot.getByLabelText("Settings"));
+    fireEvent.click(slot.getByLabelText("Allow one commit after review"));
+    fireEvent.click(slot.getByText("Save settings"));
+    await waitFor(()=>expect(configure).toHaveBeenCalledWith({runId:"r1",changes:{allowCommit:true}}));
+    slot.lifecycle.unmount();
+  });
+
+  it("loads older messages inline and leaves the current composer in place", async () => {
+    const state = conversation();
+    state.timeline.before = 5;
+    state.timeline.first = null;
+    const earlier = vi.fn().mockResolvedValue({first:{text:"Earlier request",at:now-60000},before:null,items:[]});
+    const slot = await page("c1",{room:()=>state,earlier});
+    const input = await slot.findByTestId("bb-follow-up-composer-input");
+    fireEvent.change(input,{target:{value:"Draft"}});
+    fireEvent.click(slot.getByText("Earlier messages"));
+    await slot.findByText("Earlier request");
+    expect(slot.getByText("Fixed in the patch")).toBeTruthy();
+    expect(slot.getByDisplayValue("Draft")).toBe(input);
+    expect(earlier).toHaveBeenCalledWith({botId:"c1",before:5});
+    slot.lifecycle.unmount();
+  });
+});
