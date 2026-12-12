@@ -3,7 +3,7 @@ import {
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate, useRpc,
 } from "@get-bb/plugin-sdk/app";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { BoardContent } from "./details";
 import { Feed } from "./feed";
 import { Settings } from "./profile";
@@ -27,6 +27,41 @@ function Stop({ runId, close }: { runId: string; close: () => void }) {
   </div>;
 }
 
+// Observe the natural height inside the animated frame so the animation
+// cannot trigger more measurements of itself.
+function ComposerFrame({ placeholder, children }: { placeholder: string; children: ReactNode }) {
+  const inner = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const content = inner.current;
+    const frame = content?.parentElement;
+    if (!content || !frame || typeof ResizeObserver === "undefined") return;
+    let height = content.getBoundingClientRect().height;
+    let animation: Animation | undefined;
+    const observer = new ResizeObserver(() => {
+      const next = content.getBoundingClientRect().height;
+      if (next === height) return;
+      const from = animation?.playState === "running" ? frame.getBoundingClientRect().height : height;
+      height = next;
+      animation?.cancel();
+      if (!from || !next || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+      animation = frame.animate(
+        { height: [`${from}px`, `${next}px`], overflow: ["clip", "clip"] },
+        { duration: 180, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+      );
+    });
+    observer.observe(content);
+    return () => {
+      observer.disconnect();
+      animation?.cancel();
+    };
+  }, []);
+  return <div>
+    <div ref={inner} data-follow-up-composer="" style={{ "--promptbox-container-compact-placeholder": JSON.stringify(placeholder) } as CSSProperties}>
+      {children}
+    </div>
+  </div>;
+}
+
 function Chat({ room, settings, busy, onRestore }: {
   room: Room; settings: () => void; busy: boolean; onRestore: () => void;
 }) {
@@ -39,6 +74,7 @@ function Chat({ room, settings, busy, onRestore }: {
   const open = archived ? [] : room.board.nodes.filter(n => n.kind === "question" && n.data.audience === "user" && n.status === "open");
   const decision = open.some(q => q.id === focus) ? focus : null;
   const id = run.botThreadId;
+  const placeholder = `Message ${room.name}…`;
   const unavailable = !id || ["unavailable", "failed"].includes(room.threads[0]?.status ?? "");
   return <div className="bots-chat">
     <Feed room={room} quote={archived ? undefined : n => { quote(n); setFocus(null); }} choose={archived ? undefined : setFocus}/>
@@ -61,20 +97,22 @@ function Chat({ room, settings, busy, onRestore }: {
             <Button icon="X" label="Cancel reply" className="bots-quiet" onClick={() => quote(undefined)}/>
           </div>}
           {error && <Problem message={error}/>}
-          <Composer threadIds={[id]} projectId={room.projectId} environmentId={room.environmentId}
-            providerId={room.bot.provider} steerable={room.threads[0]?.status === "active"}
-            draftKey={`bots.${run.botId}.message`} placeholder={`Message ${room.name}…`} submitLabel="Send message"
-            onSubmit={async request => {
-              setError("");
-              try {
-                const seenQuestions = open.length ? Object.fromEntries(open.map(q => [q.id, Number(q.data.revision)])) : undefined;
-                await rpc.call("say", wire({ botId: run.botId, request, replyTo: reply?.id, seenQuestions }));
-                quote(undefined);
-              } catch (cause) {
-                setError(errorText(cause));
-                throw cause;
-              }
-            }}/>
+          <ComposerFrame placeholder={placeholder}>
+            <Composer threadIds={[id]} projectId={room.projectId} environmentId={room.environmentId}
+              providerId={room.bot.provider} steerable={room.threads[0]?.status === "active"}
+              draftKey={`bots.${run.botId}.message`} placeholder={placeholder} submitLabel="Send message"
+              onSubmit={async request => {
+                setError("");
+                try {
+                  const seenQuestions = open.length ? Object.fromEntries(open.map(q => [q.id, Number(q.data.revision)])) : undefined;
+                  await rpc.call("say", wire({ botId: run.botId, request, replyTo: reply?.id, seenQuestions }));
+                  quote(undefined);
+                } catch (cause) {
+                  setError(errorText(cause));
+                  throw cause;
+                }
+              }}/>
+          </ComposerFrame>
         </>}
       </>}
     </div>

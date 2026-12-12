@@ -169,3 +169,16 @@ section[aria-label="Queued messages"]:has(> header[data-queued-messages-mode="dr
 section[aria-label="Queued messages"] > [data-queued-messages-scroll-frame][aria-hidden="true"] {
   display: none;
 }
+
+/* Keep voice input beside Send in compact thread and Bots composers.
+   A layered important rule takes precedence over BB's unlayered display reset. */
+@layer composer-voice {
+  [data-follow-up-composer] [data-promptbox-standard-actions] button[aria-label="Start voice input"] {
+    display: inline-flex !important;
+  }
+}
+
+/* Match the Bots breadcrumb to BB's regular thread title. */
+svg[data-icon="Bot"] ~ p.truncate.text-sm.font-semibold {
+  font-weight: 400;
+}

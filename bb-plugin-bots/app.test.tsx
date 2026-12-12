@@ -359,6 +359,7 @@ describe("bot conversations", () => {
     const earlier = vi.fn().mockResolvedValue({first:{text:"Earlier request",at:now-60000},before:null,items:[]});
     const slot = await page("c1",{room:()=>state,earlier});
     const input = await slot.findByTestId("bb-follow-up-composer-input");
+    expect(input.closest("[data-follow-up-composer]")).toBeTruthy();
     fireEvent.change(input,{target:{value:"Draft"}});
     fireEvent.click(slot.getByText("Earlier messages"));
     await slot.findByText("Earlier request");
