@@ -14,8 +14,10 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
+import { BotAvatar } from "../shared/bots/avatar";
 import {
   ALPHA_MIN,
+  botName,
   createGraphSimulation,
   graphBounds,
   GRAPH_NODE_SIZE,
@@ -98,7 +100,8 @@ const ThreadGraphCard = memo(function ThreadGraphCard(props: {
   const root = node.kind === "thread";
   const size = GRAPH_NODE_SIZE[node.kind];
   const agent = item.type === "subagent";
-  const title = agent ? item.label : item.thread.displayTitle;
+  const bot = agent ? null : botName(item.thread);
+  const title = agent ? item.label : (bot ?? item.thread.displayTitle);
   // The label falls back to the type, so the tag shows only when it adds something.
   const agentType = agent && item.subagentType !== item.label ? item.subagentType : null;
   const tooltip = [
@@ -155,6 +158,11 @@ const ThreadGraphCard = memo(function ThreadGraphCard(props: {
               )}
             </span>
           ) : null}
+          {bot && (
+            <span className="flex h-5 shrink-0 items-center" role="img" aria-label="Bot">
+              <BotAvatar name={bot} size="1rem" />
+            </span>
+          )}
           <span
             className={cn(
               "min-w-0 flex-1 truncate text-left group-data-[zoom=far]/graph:line-clamp-2 group-data-[zoom=far]/graph:whitespace-normal",

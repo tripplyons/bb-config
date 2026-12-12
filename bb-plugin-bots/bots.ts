@@ -2,7 +2,7 @@
 // checkout baseline and independent review when the user asks for more.
 import { randomUUID } from "node:crypto";
 import type { FollowUpRequest, NewThreadRequest } from "@get-bb/plugin-sdk";
-import { BoardError, clip, defaultRunSettings, describeTarget, emptyTarget, oneLine, type Run, type RunSettings, type Target } from "./board.js";
+import { BoardError, clip, defaultRunSettings, describeTarget, emptyTarget, LIVE_INTENT, oneLine, type Run, type RunSettings, type Target } from "./board.js";
 import { defaultBotTitle } from "./titles.js";
 import { PROBE } from "./merge.js";
 import { botKickoff, renderOverview } from "./prompts.js";
@@ -24,6 +24,8 @@ export interface BotsApi {
   origin(threadId: string, projectId: string): Promise<{ environmentId: string | null; permissionMode: RunSettings["permissionMode"]; target: Target } | null>;
   workForMessage(threadId: string): Promise<Run>;
   configureBot(runId: string, changes: Configure, caller?: string): Promise<Run>;
+  archiveBot(botId: string, opts?: { expectedRunId?: string }): Promise<{ botId: string; archivedAt: number; changed: boolean }>;
+  restoreBot(botId: string): Promise<{ botId: string; archivedAt: null; changed: boolean }>;
   transfers: Map<string, string>;
 }
 
@@ -192,6 +194,9 @@ export function createBots(rt: Runtime): BotsApi {
       if (board.currentRun(run.botId)?.id !== run.id || (caller && caller !== run.botThreadId)) {
         throw new BoardError("The conversation changed. Open the bot settings again.");
       }
+      if (board.isArchived(run.botId)) {
+        throw new BoardError("This bot is archived. Restore it before changing settings.");
+      }
       const current = run.settings;
       const bot = changes.bot ? mergeTarget(current.bot, changes.bot) : current.bot;
       const workersFollow = changes.workers ? !changes.workers.some(hasTarget) : current.workersFollow;
@@ -233,5 +238,77 @@ export function createBots(rt: Runtime): BotsApi {
     });
   }
 
-  return { startRun, origin, workForMessage, configureBot, transfers };
+  async function archiveBot(botId: string, opts?: { expectedRunId?: string }) {
+    const key = botId.trim().toLowerCase();
+    const initial = board.currentRun(key);
+    if (!initial) throw new BoardError(`bot ${botId} does not exist`);
+    return rt.withRunLock(initial.id, async () => {
+      const run = board.currentRun(key);
+      if (!run || run.id !== initial.id || (opts?.expectedRunId && run.id !== opts.expectedRunId)) {
+        throw new BoardError("The conversation changed. Refresh and try again.");
+      }
+      const already = board.archivedAt(key);
+      if (already !== null) {
+        return { botId: key, archivedAt: already, changed: false };
+      }
+      if (rt.transfers.has(run.id)) {
+        throw new BoardError("Wait for the thread switch to finish before archiving this bot.");
+      }
+      const openUserQuestions = run.status === "running"
+        ? board.listNodes(run.id, "question", { statuses: ["open"] }).filter(q => q.data.audience === "user").length
+        : 0;
+      const activeBoardWork = run.status === "running" && (
+        board.countNodes(run.id, "goal") > 0 ||
+        board.countNodes(run.id, "intent") > 0 ||
+        board.countNodes(run.id, "review", ["running"]) > 0
+      );
+
+      const crewThreadIds = board.listNodes(run.id, "intent", { statuses: LIVE_INTENT }).map(n => n.threadId)
+        .concat(board.listNodes(run.id, "review", { statuses: ["running"] }).map(n => n.threadId))
+        .filter((id): id is string => Boolean(id));
+      const threadIds = [...new Set([run.botThreadId, ...crewThreadIds].filter((id): id is string => Boolean(id)))];
+      const rows = threadIds.length
+        ? await bb.sdk.threads.list({ threadIds, includeHidden: true, limit: threadIds.length })
+        : [];
+      const pendingInteraction = rows.some(t => t.hasPendingInteraction);
+      const threadBusy = rows.some(t =>
+        ["active", "pending", "starting", "stopping"].includes(t.status) ||
+        ["active", "pending", "provisioning", "starting", "stopping", "waiting-for-host"].includes(t.runtime?.displayStatus ?? "") ||
+        t.queuedWork === "waiting" ||
+        (t.activity?.activeBackgroundAgentCount ?? 0) > 0 ||
+        (t.activity?.activeBackgroundCommandCount ?? 0) > 0 ||
+        (t.activity?.activeWorkflowCount ?? 0) > 0
+      );
+
+      if (openUserQuestions > 0 || pendingInteraction) {
+        throw new BoardError("Answer or clear pending requests before archiving this bot.");
+      }
+      if (threadBusy || activeBoardWork) {
+        throw new BoardError("Stop active work before archiving this bot.");
+      }
+      if (board.currentRun(key)?.id !== run.id || rt.transfers.has(run.id)) {
+        throw new BoardError("The conversation changed. Refresh and try again.");
+      }
+      rt.cancelPendingRetriesForRun(run.id);
+      rt.cancelPendingResumesForRun(run.id);
+      const res = board.archiveBot(key);
+      return { botId: key, archivedAt: res.archivedAt, changed: res.changed };
+    });
+  }
+
+  async function restoreBot(botId: string) {
+    const key = botId.trim().toLowerCase();
+    const initial = board.currentRun(key);
+    if (!initial) throw new BoardError(`bot ${botId} does not exist`);
+    return rt.withRunLock(initial.id, async () => {
+      const run = board.currentRun(key);
+      if (!run || run.id !== initial.id) {
+        throw new BoardError("The conversation changed. Refresh and try again.");
+      }
+      const res = board.restoreBot(key);
+      return { botId: key, archivedAt: null as null, changed: res.changed };
+    });
+  }
+
+  return { startRun, origin, workForMessage, configureBot, archiveBot, restoreBot, transfers };
 }

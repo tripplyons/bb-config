@@ -117,7 +117,7 @@ export function registerWorkerTools(rt: Runtime): void {
 
   rt.tool({
     name: "bots_ask_user",
-    description: "Ask the user for a decision in the Bots group chat. Include choices when useful. Workers pause until answered. A bot may keep other work moving.",
+    description: "Ask the user for a decision in the decision panel. Include choices when useful. Workers pause until answered. A bot may keep other work moving.",
     labels: ["Asking the user", "Asked the user"],
     parameters: askSchema.extend({
       command: z.string().max(500).optional().describe("One copy-pastable command for the user to run, if that is the request."),

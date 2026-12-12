@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  botName,
   buildThreadGraph,
   createGraphSimulation,
   DEFAULT_GRAPH_FORCES,
@@ -12,6 +13,16 @@ import {
   type GraphSimulation,
   type GraphThread,
 } from "./graph-logic.ts";
+
+test("graph cards use the bot's job title for its name and avatar only on Bots threads", () => {
+  const bot = { originPluginId: "bots", displayTitle: "Bots · Text Utilities Lead" };
+  assert.equal(botName(bot), "Text Utilities Lead");
+  assert.equal(botName({ ...bot, displayTitle: "Bots · Docs · Lead" }), "Docs · Lead");
+  assert.equal(botName({ ...bot, originPluginId: null }), null);
+  assert.equal(botName({ ...bot, originPluginId: "another-plugin" }), null);
+  assert.equal(botName({ ...bot, displayTitle: "Code Reviewer · r1, cycle 1" }), null);
+  assert.equal(botName({ ...bot, displayTitle: "Bots · " }), null);
+});
 
 function settle(sim: GraphSimulation): number {
   let ticks = 0;

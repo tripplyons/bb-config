@@ -95,6 +95,9 @@ export function createRoles(rt: Runtime): RolesApi {
     if (run.botThreadId !== threadId || board.currentRun(run.botId)?.id !== run.id) {
       throw new BoardError("The bot moved to another thread. End this turn.");
     }
+    if (board.isArchived(run.botId)) {
+      throw new BoardError("This bot is archived. Restore it before continuing.");
+    }
     if (run.status !== "running" && !opts.finished) {
       throw new BoardError(`run ${run.id} ${run.status === "canceled" ? "was canceled by the user" : "has ended"}. Stop planning and end your turn.`);
     }
@@ -144,6 +147,9 @@ export function createRoles(rt: Runtime): RolesApi {
     }
     const now = Date.now();
     if (role.role === "bot") {
+      if (board.isArchived(role.run.botId)) {
+        return { tools: [], skills: [], instructions: "This bot is archived. Ask the user to restore it in Bots before continuing." };
+      }
       return {
         tools: [...BOT_TOOLS],
         skills: ["bots"],

@@ -212,9 +212,9 @@ function conversation(): Room {
   board.nodeId = null;
   return {
     board, name: "Release Engineer", instructions: "", bot: { provider:"codex", model:"gpt-6.3-astra", reasoningLevel:"low" },
-    projectId: "proj_1", environmentId: "env_1", allowCommit: false, checkout: "/tmp/demo",
+    projectId: "proj_1", environmentId: "env_1", allowCommit: false, archivedAt: null, checkout: "/tmp/demo",
     workersFollow:true, reviewerFollows:true,
-    timeline: {first:{text:board.run.request, at:board.run.createdAt}, before:null, items:[...board.nodes, node("post", "Fixed in the patch", {id: 40, threadId:"thr_2", origin:"worker", data: {intentId:5, versions: ["Checking the patch"]}})]},
+    timeline: {first:{text:board.run.request, at:board.run.createdAt}, before:null, items:[...board.nodes, node("post", "Fixed in the patch", {id: 40, threadId:"thr_1", origin:"bot", data: {versions: ["Checking the patch"]}})]},
     threads: [{id:"thr_1", status:"active", pending:false}, {id:"thr_2",status:"active",pending:true}],
   };
 }
@@ -252,14 +252,14 @@ describe("bot conversations", () => {
     slot.lifecycle.unmount();
   });
 
-  it("quotes a worker and routes the reply and a settings edit to the active bot", async () => {
+  it("quotes the lead and routes the reply and a settings edit to the active bot", async () => {
     const state = conversation();
     const say = vi.fn().mockResolvedValue({id:41});
     const configure = vi.fn().mockResolvedValue({runId:"r1", botId:"c1",threadId:"thr_new"});
     const slot = await page("c1", {room:()=>state, say, configure});
     await slot.findByText("Fixed in the patch");
     expect(slot.inspection.rpcCalls[0]?.input).toStrictEqual({botId:"c1"});
-    fireEvent.click(slot.getByText(/Build Engineer needs you/));
+    fireEvent.click(slot.getByText(/Open pending request in BB/));
     expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({threadId:"thr_2"});
     fireEvent.click(slot.getByText("Edited"));
     expect(slot.getByText("Checking the patch")).toBeTruthy();
@@ -366,5 +366,98 @@ describe("bot conversations", () => {
     expect(slot.getByDisplayValue("Draft")).toBe(input);
     expect(earlier).toHaveBeenCalledWith({botId:"c1",before:5});
     slot.lifecycle.unmount();
+  });
+
+  it("groups lead replies and hides internal messages, avatars and composer model controls", async () => {
+    const state = conversation();
+    const start = new Date(2026, 11, 12, 10).getTime();
+    const post = (intentId: number, offset: number) => node("post", "Build update", {
+      threadId: `thr_${intentId}`, origin: "bot", createdAt: start + offset,
+      data: { replyTo: 99 },
+    });
+    state.timeline = {
+      first: null, before: null,
+      items: [
+        node("post", "Internal update", {id:99, origin:"worker"}),
+        node("review", "Check", {status:"complete", data:{feedback:"CI is green."}}),
+        node("message", "Internal handoff"),
+        post(5, 0), post(5, 20_000), post(6, 40_000), post(6, 340_000),
+      ],
+    };
+    const slot = await page("c1", { room: () => state });
+    await slot.findByRole("log");
+    expect(slot.container.querySelector(".bots-message header")?.textContent).not.toContain(state.name);
+    expect(slot.container.querySelector(".bots-feed .bots-avatar, .bots-quote")).toBeNull();
+    expect(slot.container.querySelector(".bots-feed")?.textContent).not.toMatch(/Internal update|Review passed|CI is green|Peer message/);
+    expect(slot.queryByLabelText("Crew")).toBeNull();
+    expect(slot.queryByLabelText("Change bot settings")).toBeNull();
+    const bubbles = Array.from(slot.container.querySelectorAll("article[data-post]"));
+    expect(bubbles.map(el => !!el.closest(".bots-follow"))).toEqual([false, true, false, false]);
+    slot.lifecycle.unmount();
+  });
+
+  it("skips archived bots in default navigation, and supports finding and restoring them", async () => {
+    const cards = [
+      { id: "c1", name: "Old Bot", checkout: "/tmp/a", threadId: "thr_1", updatedAt: 300, archivedAt: 250, needs: 2, working: false, lastMessage: "Done" },
+      { id: "c2", name: "Active Bot", checkout: "/tmp/b", threadId: "thr_2", updatedAt: 200, archivedAt: null, needs: 0, working: false, lastMessage: "Ready" },
+    ];
+    const restore = vi.fn().mockResolvedValue({ botId: "c1", archivedAt: null, changed: true });
+
+    // Default navigation picks active bot c2, skipping archived c1.
+    const home = await page("", { bots: () => cards });
+    await waitFor(() => expect(home.inspection.navigateCalls.at(-1)).toMatchObject({ path: "chat", options: { subPath: "c2", replace: true } }));
+    home.lifecycle.unmount();
+
+    // Keep the archive reachable even on a phone with the sidebar closed.
+    const allArchived = cards.map(c => ({ ...c, archivedAt: 250 }));
+    const emptyHome = await page("", { bots: () => allArchived });
+    await waitFor(() => expect(emptyHome.inspection.navigateCalls.at(-1)).toMatchObject({ path: "chat", options: { subPath: "all/archived", replace: true } }));
+    emptyHome.lifecycle.unmount();
+
+    // All bots archived tab finds and restores archived bots.
+    const dir = await page("all/archived", { bots: () => cards, restore });
+    await dir.findByText("Old Bot");
+    expect(dir.queryByText("Active Bot")).toBeNull();
+    fireEvent.click(dir.getByLabelText("Restore Old Bot"));
+    await waitFor(() => expect(restore).toHaveBeenCalledWith({ botId: "c1" }));
+    dir.lifecycle.unmount();
+  });
+
+  it("safeguards archiving in conversation and shows a reversible archived view", async () => {
+    // Active work disables archive button.
+    const active = conversation();
+    const activeSlot = await page("c1", { room: () => active });
+    await activeSlot.findByText("Fixed in the patch");
+    expect((activeSlot.getByLabelText("Archive bot") as HTMLButtonElement).disabled).toBe(true);
+    activeSlot.lifecycle.unmount();
+
+    // Idle complete bot can be archived with its current runId.
+    const idle = conversation();
+    idle.board.run.status = "complete";
+    idle.threads = [{ id: "thr_1", status: "idle", pending: false }];
+    const archive = vi.fn().mockResolvedValue({ botId: "c1", archivedAt: 500, changed: true });
+    const idleSlot = await page("c1", { room: () => idle, archive });
+    await idleSlot.findByText("Fixed in the patch");
+    const archiveBtn = idleSlot.getByLabelText("Archive bot") as HTMLButtonElement;
+    expect(archiveBtn.disabled).toBe(false);
+    fireEvent.click(archiveBtn);
+    await waitFor(() => expect(archive).toHaveBeenCalledWith({ botId: "c1", runId: "r1" }));
+    idleSlot.lifecycle.unmount();
+
+    // Archived conversation hides composer and settings, keeps history and board, and offers Restore.
+    const archivedRoom = conversation();
+    archivedRoom.board.run.status = "complete";
+    archivedRoom.archivedAt = 500;
+    archivedRoom.threads = [{ id: "thr_1", status: "idle", pending: false }];
+    const restore = vi.fn().mockResolvedValue({ botId: "c1", archivedAt: null, changed: true });
+    const archivedSlot = await page("c1", { room: () => archivedRoom, restore });
+    await archivedSlot.findByText("Fixed in the patch");
+    expect(archivedSlot.queryByTestId("bb-follow-up-composer-input")).toBeNull();
+    expect(archivedSlot.queryByLabelText("Settings")).toBeNull();
+    expect(archivedSlot.queryByLabelText("Reply with quote")).toBeNull();
+    expect(archivedSlot.getByLabelText("Board")).toBeTruthy();
+    fireEvent.click(archivedSlot.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(restore).toHaveBeenCalledWith({ botId: "c1" }));
+    archivedSlot.lifecycle.unmount();
   });
 });

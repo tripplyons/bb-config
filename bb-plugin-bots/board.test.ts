@@ -76,4 +76,41 @@ describe("board", () => {
     expect(added).toHaveLength(2);
     expect(board.requireRun(created.id).status).toBe("running");
   });
+
+  it("archives and restores bots without losing runs or chat history", () => {
+    let now = 5_000;
+    const db = new Database(":memory:");
+    db.pragma("foreign_keys = ON");
+    for (const sql of MIGRATIONS) db.exec(sql);
+    const board = new Board(db, () => now++);
+    const created = run(board, "proj_a");
+    board.updateRun(created.id, { botThreadId: "thr_bot_1" });
+    board.post(created.id, "user", "Hello");
+    board.post(created.id, "bot", "Hi there");
+
+    expect(board.isArchived(created.botId)).toBe(false);
+    expect(board.archivedAt(created.botId)).toBeNull();
+
+    const first = board.archiveBot(created.botId);
+    expect(first.changed).toBe(true);
+    expect(first.archivedAt).toBeGreaterThan(0);
+    expect(board.isArchived(created.botId)).toBe(true);
+    expect(board.archivedBots().get(created.botId)).toBe(first.archivedAt);
+
+    // Idempotent second archive preserves original timestamp.
+    const second = board.archiveBot(created.botId);
+    expect(second.changed).toBe(false);
+    expect(second.archivedAt).toBe(first.archivedAt);
+
+    // History and current run stay intact while archived.
+    expect(board.currentRun(created.botId)?.id).toBe(created.id);
+    expect(board.chatPage(created.botId).items.map(n => n.summary)).toEqual(["Hello", "Hi there"]);
+
+    const restored = board.restoreBot(created.botId);
+    expect(restored.changed).toBe(true);
+    expect(board.isArchived(created.botId)).toBe(false);
+    expect(board.restoreBot(created.botId).changed).toBe(false);
+    expect(() => board.archiveBot("c999")).toThrow(/does not exist/);
+    expect(() => board.restoreBot("c999")).toThrow(/does not exist/);
+  });
 });

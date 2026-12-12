@@ -117,7 +117,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   });
 
-  const startupRunIds = board.listRuns({ includeFinished: false }).map((r) => r.id);
+  const startupRunIds = board.listRuns({ includeFinished: false }).filter((r) => !board.isArchived(r.botId)).map((r) => r.id);
   for (const runId of startupRunIds) {
     for (const question of board.listNodes(runId, "question", { statuses: ["open"] })) rt.scheduleQuestionReminder(question);
   }

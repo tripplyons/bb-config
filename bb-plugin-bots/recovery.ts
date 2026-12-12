@@ -663,7 +663,7 @@ export function createRecovery(rt: Runtime): RecoveryApi {
   async function resumeInterruptedBot(runId: string): Promise<void> {
     if (rt.disposed) return;
     const run = board.getRun(runId);
-    if (!run || run.status !== "running" || !run.botThreadId) return;
+    if (!run || run.status !== "running" || !run.botThreadId || board.isArchived(run.botId)) return;
     const threadId = run.botThreadId;
     if (resumingThreads.has(threadId) || stoppingThreads.has(threadId)) return;
 
@@ -743,7 +743,7 @@ export function createRecovery(rt: Runtime): RecoveryApi {
     for (const runId of runIds) {
       if (rt.disposed) return;
       const run = board.getRun(runId);
-      if (!run || run.status !== "running") continue;
+      if (!run || run.status !== "running" || board.isArchived(run.botId)) continue;
       for (const intent of board.listNodes(run.id, "intent", { statuses: ["running"] })) {
         if (rt.disposed) return;
         await resumeInterruptedNode("worker", run.id, intent.id);

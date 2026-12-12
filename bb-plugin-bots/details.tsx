@@ -66,7 +66,7 @@ function Dot({ status }: { status: string }) {
 
 function Muted({ children, tone, mono }: { children: ReactNode; tone?: "bad"; mono?: boolean }) {
   return (
-    <p className={`text-xs leading-snug break-words whitespace-pre-wrap ${tone === "bad" ? "text-destructive" : "text-muted-foreground"} ${mono ? "font-mono text-[11px]" : ""}`}>
+    <p className={`text-xs leading-snug break-words whitespace-pre-wrap ${tone === "bad" ? "text-destructive" : "text-muted-foreground"} ${mono ? "font-mono text-[0.6875rem]" : ""}`}>
       {children}
     </p>
   );
@@ -94,7 +94,7 @@ function Row({
     <>
       <div className="flex items-start gap-2">
         <span className="mt-[3px]">{mark}</span>
-        <span className="min-w-0 flex-1 text-[13px] leading-snug text-foreground">{title}</span>
+        <span className="min-w-0 flex-1 text-sm leading-snug text-foreground">{title}</span>
         {trailing && <span className="shrink-0 text-xs leading-5 text-muted-foreground">{trailing}</span>}
       </div>
       {details && <div className="mt-0.5 space-y-0.5 pl-5">{details}</div>}
@@ -104,7 +104,7 @@ function Row({
   return (
     <li title={tooltip}>
       {onSelect ? (
-        <button type="button" className={`${className} hover:bg-accent/60`} onClick={onSelect}>
+        <button type="button" className={`${className} transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring`} onClick={onSelect}>
           {body}
         </button>
       ) : (
@@ -150,12 +150,12 @@ function Header({ view, threadId }: { view: BoardView; threadId: string }) {
           {goals.length ? `${met} of ${goals.length} goals met` : "No goals yet"}
         </p>
       </div>
-      {threadId && <button className="text-xs font-medium text-primary hover:underline" onClick={() => navigate.toPluginPanel("chat", { subPath: run.botId })}>Open in Bots</button>}
+      {threadId && <button type="button" className="rounded text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => navigate.toPluginPanel("chat", { subPath: run.botId })}>Open in Bots</button>}
       {run.summary && <Muted>{run.summary}</Muted>}
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1">{role}</span>
         {run.botThreadId && run.botThreadId !== threadId && (
-          <button type="button" className="shrink-0 text-foreground underline-offset-2 hover:underline" onClick={() => navigate.toThread(run.botThreadId!)}>
+          <button type="button" className="shrink-0 rounded text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => navigate.toThread(run.botThreadId!)}>
             Open bot
           </button>
         )}
@@ -197,7 +197,7 @@ function RunDetails({ view }: { view: BoardView }) {
         <DetailRow label="Reviewer">{target(s.reviewer)}</DetailRow>
         {s.smokeCheck && (
           <DetailRow label="Smoke check">
-            <code className="font-mono text-[11px]">{s.smokeCheck}</code>
+            <code className="font-mono text-[0.6875rem]">{s.smokeCheck}</code>
             {s.mergeGate ? ", before each merge" : ""}
           </DetailRow>
         )}
@@ -256,7 +256,7 @@ function Measured({ view }: { view: BoardView }) {
             <ul className="space-y-0.5">
               {m.contended.slice(0, 5).map((c) => (
                 <li key={c.path}>
-                  <code className="font-mono text-[11px]">{c.path}</code>: {c.conflicts} {c.conflicts === 1 ? "conflict" : "conflicts"}, {c.merges}{" "}
+                  <code className="font-mono text-[0.6875rem]">{c.path}</code>: {c.conflicts} {c.conflicts === 1 ? "conflict" : "conflicts"}, {c.merges}{" "}
                   {c.merges === 1 ? "merge" : "merges"}
                 </li>
               ))}

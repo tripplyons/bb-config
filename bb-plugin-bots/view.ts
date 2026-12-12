@@ -3,7 +3,6 @@
 
 import { BoardError, oneLine, type BoardNode, type Run, type Target } from "./board.js";
 import { sendAnswers } from "./decisions.js";
-import { jobTitle } from "./titles.js";
 import { requestText } from "./bots.js";
 import { draftSchema, type BoardView, FACT_LIMIT, type NodeView, rpcContract } from "./rpc.js";
 import { type Role } from "./shared.js";
@@ -85,32 +84,30 @@ export function registerView(rt: Runtime): void {
   }
 
   function timeline(botId: string, before?: number) {
-    const page = board.chatPage(botId, before);
-    const items = page.items.map(n => {
-      const item = nodeView(n);
-      // A worker or a quoted post may precede this page.
-      if (n.data.intentId) {
-        const member = board.getNode(Number(n.data.intentId));
-        if (member?.kind === "intent" && member.runId === n.runId) item.data.author = jobTitle(member);
-      }
-      return item;
-    });
-    return { ...page, items };
+    const page = board.chatPage(botId, before, undefined, "chat");
+    return { ...page, items: page.items.map(nodeView) };
   }
 
   bb.rpc.register(rpcContract, {
     async bots() {
       const bots = board.bots();
       if (!bots.length) return [];
+      const archived = board.archivedBots();
       const rows = await bb.sdk.threads.list({ threadIds: bots.map(r => r.botThreadId!), includeHidden: true, limit: bots.length });
-      const active = new Set(rows.filter(t => t.status === "active").map(t => t.id));
-      return bots.map(r => ({
-        id: r.botId, name: r.settings.name, checkout: r.settings.checkout, threadId: r.botThreadId!,
-        updatedAt: r.updatedAt,
-        needs: r.status !== "running" ? 0 : board.listNodes(r.id, "question", { statuses: ["open"] }).filter(q => q.data.audience === "user").length,
-        working: active.has(r.botThreadId!) || (r.status === "running" && !!(board.countNodes(r.id, "goal") || board.countNodes(r.id, "intent"))),
-        lastMessage: oneLine(board.lastChatMessage(r.botId)?.summary ?? r.summary ?? r.request, 100),
-      }));
+      const active = new Set(rows.filter(t =>
+        ["active", "pending", "starting", "stopping"].includes(t.status) || t.queuedWork === "waiting",
+      ).map(t => t.id));
+      return bots.map(r => {
+        const archivedAt = archived.get(r.botId) ?? null;
+        return {
+          id: r.botId, name: r.settings.name, checkout: r.settings.checkout, threadId: r.botThreadId!,
+          updatedAt: r.updatedAt,
+          archivedAt,
+          needs: archivedAt !== null || r.status !== "running" ? 0 : board.listNodes(r.id, "question", { statuses: ["open"] }).filter(q => q.data.audience === "user").length,
+          working: archivedAt !== null ? false : active.has(r.botThreadId!) || (r.status === "running" && !!(board.countNodes(r.id, "goal") || board.countNodes(r.id, "intent"))),
+          lastMessage: oneLine(board.lastChatMessage(r.botId)?.summary ?? r.summary ?? r.request, 100),
+        };
+      });
     },
     async earlier({ botId, before }) {
       current(botId);
@@ -131,7 +128,7 @@ export function registerView(rt: Runtime): void {
         timeline: timeline(botId), board: detail, threads,
         name: run.settings.name, instructions: run.settings.instructions, checkout: run.settings.checkout,
         workersFollow: run.settings.workersFollow, reviewerFollows: run.settings.reviewerFollows,
-        allowCommit: run.settings.allowCommit, bot: target(run.settings.bot),
+        allowCommit: run.settings.allowCommit, archivedAt: board.archivedAt(botId), bot: target(run.settings.bot),
         projectId: run.projectId, environmentId: run.environmentId,
       };
     },
@@ -141,6 +138,7 @@ export function registerView(rt: Runtime): void {
       if (!text || text.length > 64000) throw new BoardError("Enter a message up to 64,000 characters.");
       return rt.withRunLock(current(botId).id, async () => {
         const run = current(botId);
+        if (board.isArchived(botId)) throw new BoardError("This bot is archived. Restore it before sending a message.");
         const quoted = replyTo && board.chatPost(botId, replyTo);
         const input = [...request.input];
         const questions = seenQuestions ? board.listNodes(run.id, "question", { statuses: ["open"] }).filter(q =>
@@ -168,6 +166,7 @@ export function registerView(rt: Runtime): void {
     async react({ botId, postId, reaction }) {
       return rt.withRunLock(current(botId).id, async () => {
         const run = current(botId);
+        if (board.isArchived(botId)) throw new BoardError("This bot is archived. Restore it before reacting.");
         const post = board.chatPost(botId, postId);
         if (post.origin !== "bot" && post.origin !== "worker") throw new BoardError("React to a crew message.");
         if (reaction === post.data.reaction) return { id: post.id };
@@ -228,6 +227,12 @@ export function registerView(rt: Runtime): void {
     },
     async cancel({ runId }) {
       return { stopped: await rt.cancelRun(board.requireRun(runId)) };
+    },
+    async archive({ botId, runId }) {
+      return rt.archiveBot(botId, { expectedRunId: runId });
+    },
+    async restore({ botId }) {
+      return rt.restoreBot(botId);
     },
     async board({ threadId }) {
       // Read-only: unlike resolveRole, this never binds a thread to the board.

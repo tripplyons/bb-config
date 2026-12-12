@@ -34,6 +34,24 @@ export function registerCli(rt: Runtime): void {
     return run;
   }
 
+  function cliBot(id: string): { botId: string; run: Run } {
+    const key = id.trim().toLowerCase();
+    const byBot = board.currentRun(key);
+    if (byBot) return { botId: byBot.botId, run: byBot };
+    const byRun = board.getRun(key);
+    if (byRun) {
+      const current = board.currentRun(byRun.botId) ?? byRun;
+      return { botId: current.botId, run: current };
+    }
+    throw new PluginCliError(`bot or run ${id} does not exist`, { code: "bot_not_found", hint: "Run `bb bots list --all` to list bots." });
+  }
+
+  function requireUnarchived(run: Run): void {
+    if (board.isArchived(run.botId)) {
+      throw new BoardError(`Bot ${run.botId} is archived. Restore it first with \`bb bots restore ${run.botId}\`.`);
+    }
+  }
+
   bb.cli.register(
     defineCli({
       name: "bots",
@@ -120,6 +138,69 @@ export function registerCli(rt: Runtime): void {
               const { run, botThreadId } = await rt.startRun(parsed.data, { threadId: ctx.threadId, projectId });
               if (o.json) return out(JSON.stringify({ runId: run.id, botThreadId }));
               return out(`Started run ${run.id}. Bot thread: @thread:${botThreadId}`);
+            });
+          },
+        }),
+        list: cliCommand({
+          summary: "List bots",
+          options: {
+            archived: { type: "boolean", description: "Only archived bots" },
+            all: { type: "boolean", description: "Include archived bots" },
+            project: { type: "string", description: "Only this project's bots" },
+            json,
+          },
+          async run(input) {
+            const archived = board.archivedBots();
+            const bots = board.bots()
+              .filter((r) => !input.options.project || r.projectId === input.options.project)
+              .map((r) => ({
+                botId: r.botId,
+                runId: r.id,
+                name: r.settings.name,
+                status: archived.has(r.botId) ? "archived" : "active",
+                archivedAt: archived.get(r.botId) ?? null,
+                checkout: r.settings.checkout,
+                threadId: r.botThreadId,
+                updatedAt: r.updatedAt,
+              }))
+              .filter((b) => input.options.all ? true : input.options.archived ? b.archivedAt !== null : b.archivedAt === null);
+            if (input.options.json) return out(JSON.stringify(bots, null, 2));
+            if (!bots.length) {
+              if (input.options.archived) return out("No archived bots.");
+              return out(input.options.all ? "No bots." : "No active bots. Pass --all or --archived to include archived bots.");
+            }
+            return out(
+              bots
+                .map((b) => `${b.botId}  [${b.status}]  ${b.name}  (run ${b.runId}, ${b.checkout})`)
+                .join("\n"),
+            );
+          },
+        }),
+        archive: cliCommand({
+          summary: "Archive an idle bot without deleting its thread or history",
+          positionals: [{ name: "bot", description: "Bot id (c1) or run id (r1)", required: true }],
+          options: { json },
+          async run(input) {
+            return wrap(async () => {
+              const { botId } = cliBot(input.positionals.bot);
+              const res = await rt.archiveBot(botId);
+              if (input.options.json) return out(JSON.stringify(res));
+              if (!res.changed) return out(`Bot ${res.botId} is already archived.`);
+              return out(`Archived bot ${res.botId}. Conversations, threads, and history remain intact.`);
+            });
+          },
+        }),
+        restore: cliCommand({
+          summary: "Restore an archived bot to the active list",
+          positionals: [{ name: "bot", description: "Bot id (c1) or run id (r1)", required: true }],
+          options: { json },
+          async run(input) {
+            return wrap(async () => {
+              const { botId } = cliBot(input.positionals.bot);
+              const res = await rt.restoreBot(botId);
+              if (input.options.json) return out(JSON.stringify(res));
+              if (!res.changed) return out(`Bot ${res.botId} is already active.`);
+              return out(`Restored bot ${res.botId}.`);
             });
           },
         }),
@@ -270,6 +351,7 @@ export function registerCli(rt: Runtime): void {
                 return out(`Bot title saved as ${name}.`);
               }
               return rt.withRunLock(run.id, async () => {
+                requireUnarchived(run);
                 const node = board.requireNode(member, run.id);
                 if (node.kind !== "intent" && node.kind !== "review") throw new BoardError("Choose a worker assignment or review id.");
                 if (node.threadId) {
@@ -289,10 +371,14 @@ export function registerCli(rt: Runtime): void {
           ],
           async run(input) {
             return wrap(async () => {
-              const run = cliRun(input.positionals.run);
-              const node = board.addHint(run.id, input.positionals.text.join(" "), "user", null);
-              await rt.notifyBot(run, `[Bots] The user added guidance #${node.id}: ${node.summary}`);
-              return out(`Guidance #${node.id} added; the bot was told.`);
+              const found = cliRun(input.positionals.run);
+              return rt.withRunLock(found.id, async () => {
+                const run = board.requireRun(found.id);
+                requireUnarchived(run);
+                const node = board.addHint(run.id, input.positionals.text.join(" "), "user", null);
+                await rt.notifyBot(run, `[Bots] The user added guidance #${node.id}: ${node.summary}`);
+                return out(`Guidance #${node.id} added; the bot was told.`);
+              });
             });
           },
         }),
@@ -304,11 +390,15 @@ export function registerCli(rt: Runtime): void {
           ],
           async run(input) {
             return wrap(async () => {
-              const run = cliRun(input.positionals.run);
-              const [goal] = board.addGoals(run.id, [input.positionals.text.join(" ")], "user");
-              if (!goal) return out("That goal already exists.");
-              await rt.notifyBot(board.requireRun(run.id), `[Bots] The user added goal #${goal.id}: ${goal.summary}`);
-              return out(`Goal #${goal.id} added; the bot was told.`);
+              const found = cliRun(input.positionals.run);
+              return rt.withRunLock(found.id, async () => {
+                const run = board.requireRun(found.id);
+                requireUnarchived(run);
+                const [goal] = board.addGoals(run.id, [input.positionals.text.join(" ")], "user");
+                if (!goal) return out("That goal already exists.");
+                await rt.notifyBot(board.requireRun(run.id), `[Bots] The user added goal #${goal.id}: ${goal.summary}`);
+                return out(`Goal #${goal.id} added; the bot was told.`);
+              });
             });
           },
         }),
@@ -321,12 +411,16 @@ export function registerCli(rt: Runtime): void {
           options: { type: { type: "enum", values: ["deny", "allow"], default: "deny", description: "deny or allow" } },
           async run(input) {
             return wrap(async () => {
-              const run = cliRun(input.positionals.run);
-              const type = input.options.type as "deny" | "allow";
-              const [c] = board.addConstraints(run.id, [{ type, text: input.positionals.text.join(" ") }], "user");
-              if (!c) return out("That constraint already exists.");
-              await rt.notifyBot(run, `[Bots] The user added constraint #${c.id} (${type}): ${c.summary}. Steer any running worker it affects.`);
-              return out(`Constraint #${c.id} added; the bot was told.`);
+              const found = cliRun(input.positionals.run);
+              return rt.withRunLock(found.id, async () => {
+                const run = board.requireRun(found.id);
+                requireUnarchived(run);
+                const type = input.options.type as "deny" | "allow";
+                const [c] = board.addConstraints(run.id, [{ type, text: input.positionals.text.join(" ") }], "user");
+                if (!c) return out("That constraint already exists.");
+                await rt.notifyBot(run, `[Bots] The user added constraint #${c.id} (${type}): ${c.summary}. Steer any running worker it affects.`);
+                return out(`Constraint #${c.id} added; the bot was told.`);
+              });
             });
           },
         }),
@@ -352,11 +446,14 @@ export function registerCli(rt: Runtime): void {
               if (!worker && !reviewer) {
                 return out(`Workers: ${run.settings.workers.map(describeTarget).join("; ")}\nReviewer: ${describeTarget(run.settings.reviewer)}`);
               }
-              const change = modelsSchema.parse({ ...(worker ? { workers: [worker] } : {}), ...(reviewer ? { reviewer } : {}) });
-              const { run: next, lines } = rt.setModels(run.id, change);
-              const cliLines = lines.filter((line) => !line.includes("bots_stop_intent"));
-              await rt.notifyBot(next, `[Bots] The user changed the run's models.\n${lines.join("\n")}`);
-              return out([...cliLines, "The bot was told."].join("\n"));
+              return rt.withRunLock(run.id, async () => {
+                requireUnarchived(board.requireRun(run.id));
+                const change = modelsSchema.parse({ ...(worker ? { workers: [worker] } : {}), ...(reviewer ? { reviewer } : {}) });
+                const { run: next, lines } = rt.setModels(run.id, change);
+                const cliLines = lines.filter((line) => !line.includes("bots_stop_intent"));
+                await rt.notifyBot(next, `[Bots] The user changed the run's models.\n${lines.join("\n")}`);
+                return out([...cliLines, "The bot was told."].join("\n"));
+              });
             });
           },
         }),

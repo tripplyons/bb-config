@@ -165,7 +165,7 @@ export function registerEvents(rt: Runtime): void {
   }
 
   async function onBotIdle(run: Run, thread: { id: string }): Promise<void> {
-    if (run.status !== "running") return;
+    if (run.status !== "running" || board.isArchived(run.botId)) return;
     if (rt.stoppingThreads.has(thread.id)) return;
     const interruption = await rt.readInterruption(thread.id);
     if (rt.disposed) return;

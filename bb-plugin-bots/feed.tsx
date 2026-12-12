@@ -2,18 +2,15 @@ import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { rpcContract, type NodeView, type Room, type Timeline } from "./rpc";
 import { Decision } from "./questions";
-import { Avatar, Button, Problem, ThreadLink, errorText, remember, stored, threadName } from "./ui";
-import { cap } from "./format";
+import { Button, Problem, ThreadLink, errorText, remember, stored } from "./ui";
 
-function Bubble({ name, threadId, time, self, children, actions, reference }: {
-  name: string; threadId?: string | null; time: number; self?: boolean; children: ReactNode; actions?: ReactNode; reference?: string;
+function Bubble({ name, time, self, children, actions, reference }: {
+  name: string; time: number; self?: boolean; children: ReactNode; actions?: ReactNode; reference?: string;
 }) {
   const date = new Date(time);
-  return <article tabIndex={-1} data-post={reference} className={self ? "bots-message bots-self" : "bots-message"}>
-    {!self && <Avatar name={name} size={29} />}
+  return <article aria-label={name} tabIndex={-1} data-post={reference} className={self ? "bots-message bots-self" : "bots-message"}>
     <div className="bots-bubble-wrap">
       <header>
-        {!self && <ThreadLink id={threadId ?? null}>{name}</ThreadLink>}
         <time title={date.toLocaleString()} dateTime={date.toISOString()}>{date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time>
       </header>
       {children}
@@ -44,7 +41,7 @@ function Post({ botId, n, author, reply, quote }: {
     {typeof n.data.previousThread === "string" && <> <ThreadLink id={n.data.previousThread}>Previous thread</ThreadLink></>}
   </p>;
   const self = n.origin === "user";
-  return <Bubble name={author(n)} self={self} threadId={n.threadId} time={n.createdAt} reference={String(n.id)}
+  return <Bubble name={author(n)} self={self} time={n.createdAt} reference={String(n.id)}
     actions={reply && <div className="bots-actions">
       <Button className="bots-quiet" icon="Reply" label="Reply with quote" onClick={() => reply(n)}/>
       {!self && <>
@@ -67,25 +64,6 @@ function Post({ botId, n, author, reply, quote }: {
   </Bubble>;
 }
 
-function Report({ n }: { n: NodeView }) {
-  const review = n.kind === "review";
-  const pass = n.status === "complete";
-  const status = review ? pass ? "Review passed" : n.status === "revise" ? "Changes requested" : "Review failed"
-    : n.status === "done" ? n.data.integrated ? "Integrated" : "Done" : cap(n.status);
-  const report = String(n.data.feedback || n.data.report || n.data.error || "");
-  return <div className="bots-report">
-    <Avatar name={threadName(n)} size={24} />
-    <div>
-      <ThreadLink id={n.threadId}>{threadName(n)}</ThreadLink>
-      <span className={pass ? "bots-pass" : ""}> · {status}</span>
-      {report ? <details>
-        <summary>{review ? report : n.summary}</summary>
-        <Markdown content={report} />
-      </details> : <p>{n.summary}</p>}
-    </div>
-  </div>;
-}
-
 export function Feed({ room, quote, choose }: {
   room: Room; quote?: (p: NodeView) => void; choose?: (id: number) => void;
 }) {
@@ -98,7 +76,8 @@ export function Feed({ room, quote, choose }: {
   const items = new Map([...(older?.items ?? []), ...room.timeline.items].map(n => [n.id, n]));
   const nodes = [...items.values()];
   // Routine settings edits are already visible in the header and drawer.
-  const posts = nodes.filter(p => p.kind === "post" && (p.origin !== "system" || p.data.previousThread || p.data.warning));
+  const posts = nodes.filter(p => p.kind === "post" && (p.origin === "user" || p.origin === "bot" || (p.origin === "system" && (p.data.previousThread || p.data.warning))));
+  const visiblePosts = new Map(posts.map(p => [p.id, p]));
   const previousHeight = useRef<number | undefined>(undefined);
   const feed = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
@@ -121,42 +100,29 @@ export function Feed({ room, quote, choose }: {
   };
   const [seen] = useState(() => Number(stored(marker)) || 0);
   const [opened] = useState(Date.now);
-  const members = new Map(nodes.filter(n => n.kind === "intent" || n.kind === "review").map(n => [n.id, n]));
-  const member = (id: unknown) => members.get(Number(id));
-  const name = (id: unknown) => { const n = member(id); return n ? threadName(n) : room.name; };
-  const author = (n: NodeView) => n.origin === "user" ? "You" : String(n.data.author ?? name(n.data.intentId));
-  const messages: { id: number; at: number; body: ReactNode }[] = [];
-  if (start.first) messages.push({ id: 0, at: start.first.at, body:
+  const author = (n: NodeView) => n.origin === "user" ? "You" : room.name;
+  const sender = (n: NodeView) => n.origin === "user" ? "user" : `bot:${n.threadId ?? ""}`;
+  const messages: { id: number; at: number; by?: string; body: ReactNode }[] = [];
+  if (start.first) messages.push({ id: 0, at: start.first.at, by: "user", body:
     <Bubble name="You" time={start.first.at} self>
       <div className="bots-bubble"><Markdown content={start.first.text}/></div>
     </Bubble>
   });
   for (const p of posts) {
-    messages.push({ id: p.id, at: p.createdAt, body: <Post botId={run.botId} n={p} quote={items.get(Number(p.data.replyTo))} author={author} reply={quote}/> });
+    messages.push({ id: p.id, at: p.createdAt, by: p.origin === "system" ? undefined : sender(p), body: <Post botId={run.botId} n={p} quote={visiblePosts.get(Number(p.data.replyTo))} author={author} reply={quote}/> });
   }
   for (const n of nodes) {
-    if (n.kind === "question" && n.data.audience === "user") {
+    if (n.kind === "question" && n.origin === "bot" && n.data.audience === "user") {
       messages.push({ id: n.id, at: n.createdAt, body:
-        <Bubble name={author(n)} threadId={member(n.data.intentId)?.threadId ?? run.botThreadId} time={n.createdAt}>
+        <Bubble name={author(n)} time={n.createdAt}>
           <Decision q={n} choose={choose && run.status === "running" ? () => choose(n.id) : undefined}/>
         </Bubble> });
-    }
-    if ((n.kind === "intent" || n.kind === "review") && !["running","waiting","merging","queued","skipped"].includes(n.status)) {
-      messages.push({ id: n.id, at: Number(n.data.finishedAt ?? n.updatedAt), body: <Report n={n}/> });
-    }
-    if (n.kind === "message") {
-      const paths = n.data.paths as string[] | undefined;
-      messages.push({ id: n.id, at: n.createdAt, body:
-        <details className="bots-peer">
-          <summary>{name(n.data.fromIntent)} → {name(n.data.toIntent)} · {paths ? `Handoff ${n.status} · ${paths.join(", ")}` : n.status === "failed" ? "Message failed" : "Peer message"}</summary>
-          <p>{n.summary}</p>
-        </details> });
     }
   }
   // A summary is a fallback when BB has no final assistant message.
   if (run.summary && run.finishedAt && !posts.some(p => p.createdAt >= run.finishedAt! && (p.data.final || p.summary === run.summary))
       && (!start.before || (nodes[0]?.createdAt ?? 0) <= run.finishedAt)) {
-    messages.push({ id: -1, at: run.finishedAt, body: <Bubble name={room.name} time={run.finishedAt} threadId={run.botThreadId}>
+    messages.push({ id: -1, at: run.finishedAt, by: `bot:${run.botThreadId ?? ""}`, body: <Bubble name={room.name} time={run.finishedAt}>
       <div className="bots-bubble"><Markdown content={run.summary}/></div>
     </Bubble> });
   }
@@ -173,7 +139,7 @@ export function Feed({ room, quote, choose }: {
   useLayoutEffect(() => {
     if (pinned.current) bottom();
     else setBelow(true);
-  }, [latest, room.timeline.items.at(-1)?.id]);
+  }, [latest, messages.at(-1)?.id]);
   useLayoutEffect(() => {
     const panel = feed.current;
     if (panel && previousHeight.current != null) {
@@ -193,6 +159,10 @@ export function Feed({ room, quote, choose }: {
   }, []);
   const last = posts.at(-1);
   const day = (at: number) => new Date(at).toLocaleDateString([], {weekday:"long", month:"short", day:"numeric"});
+  const follows = (i: number) => {
+    const m = messages[i]!, before = messages[i - 1];
+    return !!m.by && before?.by === m.by && m.at - before.at < 300_000 && day(before.at) === day(m.at) && unread !== m.id;
+  };
   return <div className="bots-feed-container">
     <div className="bots-feed" role="log" aria-label={`Conversation with ${room.name}`} ref={feed} onScroll={e => {
       const panel = e.currentTarget;
@@ -207,7 +177,7 @@ export function Feed({ room, quote, choose }: {
           <Button className="bots-quiet" disabled={loading} onClick={() => void earlier()}>{loading ? "Loading…" : "Earlier messages"}</Button>
           {error && <Problem message={error}/>}
         </div>}
-        {messages.map((m, i) => <div key={m.id}>
+        {messages.map((m, i) => <div key={m.id} className={follows(i) ? "bots-follow" : undefined}>
           {(!i || day(messages[i - 1]!.at) !== day(m.at)) && <div className="bots-date">{day(m.at)}</div>}
           {unread === m.id && <div className="bots-divider">New</div>}
           {m.body}

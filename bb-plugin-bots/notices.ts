@@ -39,7 +39,7 @@ export function createNotices(rt: Runtime): NoticesApi {
       if (typeof board.getNode(id)?.data.noticeAt === "number") board.updateNode(id, { data: { noticeAt: null } });
     }
     const current = board.getRun(run.id);
-    if (!current?.botThreadId || board.currentRun(current.botId)?.id !== run.id) return false;
+    if (!current?.botThreadId || board.isArchived(current.botId) || board.currentRun(current.botId)?.id !== run.id) return false;
     try {
       await sendText(current.botThreadId, text, "steer-if-active");
       if (board.getRun(run.id)) board.bumpStats(run.id, { botNotices: 1 });

@@ -143,6 +143,7 @@ const timeline = z.object({
 export type Timeline = z.infer<typeof timeline>;
 const card = z.object({
   id: botId, name: key, checkout: z.string(), threadId: key, updatedAt: z.number(),
+  archivedAt: z.number().nullable(),
   needs: z.number(), working: z.boolean(), lastMessage: z.string(),
 });
 export type Card = z.infer<typeof card>;
@@ -150,6 +151,7 @@ const room = z.object({
   board: boardView,
   timeline,
   name: key, instructions: z.string(), checkout: z.string(), allowCommit: z.boolean(),
+  archivedAt: z.number().nullable(),
   bot: targetView, workersFollow: z.boolean(), reviewerFollows: z.boolean(), projectId: key, environmentId: key.nullable(),
   threads: z.array(z.object({ id: key, status: z.string(), pending: z.boolean() })),
 });
@@ -199,6 +201,14 @@ export const rpcContract = defineRpcContract({
   cancel: {
     input: z.object({ runId: id }).strict(),
     output: z.object({ stopped: z.number() }),
+  },
+  archive: {
+    input: z.object({ botId, runId: id.optional() }).strict(),
+    output: z.object({ botId, archivedAt: z.number(), changed: z.boolean() }),
+  },
+  restore: {
+    input: z.object({ botId }).strict(),
+    output: z.object({ botId, archivedAt: z.null(), changed: z.boolean() }),
   },
   board: {
     input: z.object({ threadId: z.string().min(1) }).strict(),

@@ -168,6 +168,7 @@ export function createRuns(rt: Runtime): RunsApi {
 
   async function cancelRun(found: Run, callerThreadId?: string) {
     const current = board.requireRun(found.id);
+    if (board.isArchived(current.botId)) throw new BoardError("This bot is archived.");
     if (current.status !== "running") return 0;
     // Revoke permissions before stopping threads. Do not wake a stopped
     // bot by posting another message into that same thread.

@@ -67,7 +67,7 @@ export function createTools(rt: Runtime): ToolsApi {
 
   tool({
     name: "bots_post",
-    description: "Post a short update in the Bots group chat. Use for important progress, handovers and answers. Include replyTo to quote a post, or edit an earlier post of your own.",
+    description: "Bot posts appear in user chat. Worker posts are internal updates for the lead. Include replyTo to quote a post, or edit an earlier post of your own.",
     labels: ["Posting a crew update", "Posted a crew update"],
     parameters: z.object({
       text: z.string().trim().min(1).max(4000),

@@ -12,6 +12,7 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
   const { board } = rt;
   return rt.withRunLock(runId, async () => {
     const run = board.requireRun(runId);
+    if (board.isArchived(run.botId)) throw new BoardError("Restore this archived bot before answering.");
     if (run.status !== "running") throw new BoardError("These questions have closed.");
     const groups = new Map<string, Array<{ q: BoardNode; worker: BoardNode | null; answer: string | null }>>();
     const seen = new Set<number>();

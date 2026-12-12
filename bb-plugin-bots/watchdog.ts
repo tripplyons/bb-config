@@ -101,7 +101,7 @@ export function createWatchdog(rt: Runtime): WatchdogApi {
     watching = true;
     try {
       for (const run of board.listRuns({ includeFinished: false })) {
-        if (run.status !== "running") continue;
+        if (run.status !== "running" || board.isArchived(run.botId)) continue;
         const running = board.listNodes(run.id, "intent", { statuses: ["running"] });
         if (!running.length) continue;
         const worked = board

@@ -143,6 +143,10 @@ export const MIGRATIONS: string[] = [
   // A grant from the earlier preview expired when its work ended.
   `UPDATE runs SET settings = json_set(settings, '$.allowCommit', json('false'))
     WHERE status <> 'running' AND json_extract(settings, '$.allowCommit') = 1`,
+  `CREATE TABLE archived_bots (
+    bot_id TEXT PRIMARY KEY,
+    archived_at INTEGER NOT NULL
+  )`,
 ];
 
 // ---------------------------------------------------------------- types
@@ -742,14 +746,53 @@ export class Board {
       ORDER BY updated_at DESC`).all() as Row[]).map(toRun);
   }
 
+  archivedAt(botId: string): number | null {
+    const row = this.db.prepare("SELECT archived_at FROM archived_bots WHERE bot_id = ?").get(botId.trim().toLowerCase()) as Row | undefined;
+    return row ? Number(row.archived_at) : null;
+  }
+
+  isArchived(botId: string): boolean {
+    return this.archivedAt(botId) !== null;
+  }
+
+  archivedBots(): Map<string, number> {
+    const rows = this.db.prepare("SELECT bot_id, archived_at FROM archived_bots").all() as Row[];
+    return new Map(rows.map(r => [String(r.bot_id), Number(r.archived_at)]));
+  }
+
+  archiveBot(botId: string): { run: Run; archivedAt: number; changed: boolean } {
+    const key = botId.trim().toLowerCase();
+    const run = this.currentRun(key);
+    if (!run) throw new BoardError(`bot ${botId} does not exist`);
+    const existing = this.archivedAt(key);
+    if (existing !== null) return { run, archivedAt: existing, changed: false };
+    const at = this.now();
+    this.db.prepare("INSERT INTO archived_bots (bot_id, archived_at) VALUES (?, ?)").run(key, at);
+    this.onChange?.(run.id);
+    return { run, archivedAt: at, changed: true };
+  }
+
+  restoreBot(botId: string): { run: Run; changed: boolean } {
+    const key = botId.trim().toLowerCase();
+    const run = this.currentRun(key);
+    if (!run) throw new BoardError(`bot ${botId} does not exist`);
+    const result = this.db.prepare("DELETE FROM archived_bots WHERE bot_id = ?").run(key);
+    if (result.changes > 0) this.onChange?.(run.id);
+    return { run, changed: result.changes > 0 };
+  }
+
   // The chat outlives individual work and model changes. Page only visible
   // events, never bring worker logs, patches or facts into the conversation.
-  chatPage(botId: string, before = Number.MAX_SAFE_INTEGER, size = 80) {
+  chatPage(botId: string, before = Number.MAX_SAFE_INTEGER, size = 80, audience: "crew" | "chat" = "crew") {
+    // Filter before pagination so internal activity cannot displace conversation history.
+    const visible = audience === "chat"
+      ? `((n.kind = 'post' AND (n.origin IN ('user', 'bot') OR
+            (n.origin = 'system' AND (json_extract(n.data, '$.previousThread') IS NOT NULL OR json_extract(n.data, '$.warning') = 1))))
+          OR (n.kind = 'question' AND n.origin = 'bot' AND json_extract(n.data, '$.audience') = 'user'))`
+      : `(n.kind IN ('post', 'message', 'intent', 'review') OR
+          (n.kind = 'question' AND json_extract(n.data, '$.audience') = 'user'))`;
     const rows = this.db.prepare(`SELECT n.* FROM nodes n JOIN runs r ON r.id = n.run_id
-      WHERE r.bot_id = ? AND n.id < ? AND (
-        n.kind IN ('post', 'message', 'intent', 'review') OR
-        (n.kind = 'question' AND json_extract(n.data, '$.audience') = 'user')
-      ) ORDER BY n.id DESC LIMIT ?`).all(botId, before, size + 1) as Row[];
+      WHERE r.bot_id = ? AND n.id < ? AND ${visible} ORDER BY n.id DESC LIMIT ?`).all(botId, before, size + 1) as Row[];
     const more = rows.length > size;
     const items = rows.slice(0, size).reverse().map(toNode);
     const first = more ? null : this.db.prepare(`SELECT request AS text, created_at AS at
@@ -775,7 +818,7 @@ export class Board {
 
   lastChatMessage(botId: string): BoardNode | null {
     const row = this.db.prepare(`SELECT n.* FROM nodes n JOIN runs r ON r.id = n.run_id
-      WHERE r.bot_id = ? AND n.kind = 'post' AND n.origin <> 'system' ORDER BY n.id DESC LIMIT 1`).get(botId);
+      WHERE r.bot_id = ? AND n.kind = 'post' AND n.origin IN ('user', 'bot') ORDER BY n.id DESC LIMIT 1`).get(botId);
     return row ? toNode(row as Row) : null;
   }
 
@@ -852,6 +895,7 @@ export class Board {
   assertReopenable(runId: string, origin: string): Run {
     const run = this.requireRun(runId);
     if (this.currentRun(run.botId)?.id !== run.id) throw new BoardError("This record is read-only. Open the current bot.");
+    if (this.isArchived(run.botId)) throw new BoardError("This bot is archived. Restore it before continuing.");
     if (run.status === "canceled" && origin !== "user") {
       throw new BoardError(`run ${runId} was canceled by the user. Stop planning and end your turn.`);
     }

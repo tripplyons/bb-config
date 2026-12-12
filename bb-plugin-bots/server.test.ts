@@ -339,6 +339,81 @@ describe("the Bots page", () => {
     expect(t.spawns).toHaveLength(2);
   });
 
+  it("archives and restores bots safely without touching native threads, while safeguarding active work, pending input, and stale clients", async () => {
+    const t = await setup();
+    const bot = await startRun(t, { name: "Release Engineer" });
+    await t.call("bots_post", { text: "Ready to help." }, bot);
+
+    // 1. Refuse archive while bot thread is active, starting, stopping, or has queued work.
+    for (const state of [
+      { status: "active" },
+      { status: "starting" },
+      { status: "stopping" },
+      { status: "idle", queuedWork: "waiting" },
+    ]) {
+      t.threadStates.set(bot, state);
+      await expect(rpc(t, "archive", { botId: "c1", runId: "r1" })).rejects.toThrow(/Stop active work/i);
+    }
+
+    // 2. Refuse archive while bot thread has a pending BB interaction.
+    t.threadStates.set(bot, { status: "idle", hasPendingInteraction: true });
+    await expect(rpc(t, "archive", { botId: "c1", runId: "r1" })).rejects.toThrow(/pending requests/i);
+    t.threadStates.set(bot, { status: "idle", hasPendingInteraction: false });
+
+    // 3. Refuse archive while an open user question exists.
+    await t.call("bots_ask_user", { question: "Ship now?" }, bot);
+    await expect(rpc(t, "archive", { botId: "c1", runId: "r1" })).rejects.toThrow(/pending requests/i);
+    await rpc(t, "cancel", { runId: "r1" });
+
+    // 4. Refuse archive with a stale runId.
+    await expect(rpc(t, "archive", { botId: "c1", runId: "r99" })).rejects.toThrow(/conversation changed/i);
+
+    // 5. Idle bot archives cleanly without calling native threads.archive.
+    const archived = await rpc(t, "archive", { botId: "c1", runId: "r1" }) as { botId: string; archivedAt: number; changed: boolean };
+    expect(archived).toMatchObject({ botId: "c1", changed: true });
+    expect(archived.archivedAt).toBeGreaterThan(0);
+    expect(t.archived).not.toContain(bot);
+
+    // Idempotent second archive preserves timestamp.
+    expect(await rpc(t, "archive", { botId: "c1" })).toMatchObject({ botId: "c1", archivedAt: archived.archivedAt, changed: false });
+
+    // Card stays in bots() with archivedAt so sidebar keeps raw threadId reserved.
+    expect(await rpc(t, "bots", {})).toMatchObject([{ id: "c1", threadId: bot, archivedAt: archived.archivedAt, needs: 0, working: false }]);
+
+    // Conversation history, board, and thread remain readable while archived.
+    const archivedRoom = await room(t);
+    expect(archivedRoom.archivedAt).toBe(archived.archivedAt);
+    expect(archivedRoom.timeline.items.some(n => n.summary === "Ready to help.")).toBe(true);
+    const postId = archivedRoom.timeline.items.find(n => n.summary === "Ready to help.")!.id;
+
+    // Stale clients cannot mutate an archived bot.
+    await expect(rpc(t, "say", { botId: "c1", request: message("Wake up") })).rejects.toThrow(/archived/i);
+    await expect(rpc(t, "react", { botId: "c1", postId, reaction: "helpful" })).rejects.toThrow(/archived/i);
+    await expect(rpc(t, "configure", { runId: "r1", changes: { name: "Other" } })).rejects.toThrow(/archived/i);
+    expect(isError(await t.call("bots_configure", { parallel: 2 }, bot))).toBe(true);
+
+    // CLI lists archived bots, guards mutations (including attempts to reopen work), and restores by bot or run ID.
+    expect((await t.harness.behavior.runCli(["list"], {})).stdout).toMatch(/No active bots/i);
+    expect((await t.harness.behavior.runCli(["list", "--archived"], {})).stdout).toMatch(/c1\s+\[archived\]\s+Release Engineer/);
+    expect((await t.harness.behavior.runCli(["hint", "r1", "Try again"], {})).exitCode).not.toBe(0);
+    expect((await t.harness.behavior.runCli(["goal", "r1", "Reopen work"], {})).exitCode).not.toBe(0);
+    expect((await t.harness.behavior.runCli(["restore", "r1"], {})).stdout).toMatch(/Restored bot c1/);
+
+    // Reload preserves restored state, and normal chat/config works again.
+    await t.reload();
+    expect((await room(t)).archivedAt).toBeNull();
+    expect((await t.harness.behavior.runCli(["list"], {})).stdout).toMatch(/c1\s+\[active\]\s+Release Engineer/);
+    await rpc(t, "say", { botId: "c1", request: message("Welcome back") });
+    expect((await room(t)).timeline.items.some(n => n.summary === "Welcome back")).toBe(true);
+
+    // CLI archive also refuses active board work (goals/intents on a running run).
+    await t.call("bots_set_goals", { add: ["Ship v2"] }, bot);
+    expect((await t.harness.behavior.runCli(["archive", "c1"], {})).exitCode).not.toBe(0);
+    await rpc(t, "cancel", { runId: "r2" });
+    expect((await t.harness.behavior.runCli(["archive", "c1"], {})).stdout).toMatch(/Archived bot c1/);
+    expect(t.archived).not.toContain(bot);
+  });
+
   it("handles conversation and fresh work on the same bot, with one send and no stale grants", async () => {
     const t = await setup();
     const bot = await startRun(t, { name: "Release Engineer", instructions: "Keep it short.", allowCommit: true, parallel: 2 });
@@ -431,7 +506,8 @@ describe("the Bots page", () => {
     await check("thr_4","thr_5","Test with npm test.\n");
     const state = await room(t);
     expect(state.board.run).toMatchObject({status:"complete",botThreadId:bot});
-    expect(state.timeline.items.filter(n => n.kind === "review" && n.status === "complete")).toHaveLength(2);
+    expect(state.timeline.items.some(n => n.kind === "review" || n.kind === "intent")).toBe(false);
+    expect(state.board.nodes.some(n => n.kind === "review" && n.status === "complete")).toBe(true);
     expect(state.timeline.items.filter(n => n.origin === "user").map(n => n.summary)).toEqual(["What changed?", "Document the test command too.", "Use npm."]);
     expect(t.spawns).toHaveLength(5);
     expect(readFileSync(join(t.checkout, "notes.txt"), "utf8")).toContain("Build with npm run build.\nTest with npm test.");
@@ -460,6 +536,7 @@ describe("the Bots page", () => {
     expect(state.board.run.settings.workers[0]).toMatchObject(changes.bot);
     expect(state.board.run.settings.reviewer).toMatchObject(changes.bot);
     expect(state.threads).toMatchObject([{ id: "thr_3" }, { id: "thr_2", pending: true }]);
+    expect(state.timeline.items.some(n => n.id === id)).toBe(false);
     const questionId = state.board.nodes.find(n => n.kind === "question")!.id;
     await rpc(t, "answer", { runId: "r1", answers: [{ questionId, revision: 1, answer: "blue" }] });
     expect(t.sends.at(-1)?.threadId).toBe("thr_3");

@@ -15,15 +15,16 @@ Use **Cmd+1** through **Cmd+9** on Mac to open the corresponding visible sidebar
 
 ## Change settings
 
-Use the gear or the model name in chat. You can also say "Limit the crew to two people" or "Switch to a fresh thread and keep your settings." Changing the bot model or effort starts a new BB thread in the same checkout. Its handoff includes recent messages and board context. You can open the previous thread from the chat. Active workers keep their models.
+Open the gear in the chat header. You can also say "Limit the crew to two people" or "Switch to a fresh thread and keep your settings." Changing the bot model or effort starts a new BB thread in the same checkout. Its handoff includes recent messages and board context. You can open the previous thread from the chat. Active workers keep their models.
 
 Only the bot may make the one approved commit, on the current branch, after review passes. The approval expires when work ends or stops. You can grant or revoke it in settings or by explicit instruction in chat. This is an instruction to the agent. BB's tool approval mode still applies. Neither setting grants permission to push or deploy.
 
 ## Follow the work
 
 - Reply to a message to quote it. Answer questions in chat or open **Needs you** for suggested options. Open a linked BB request to handle a tool approval.
-- Open **Board** for progress, evidence, and the review. Click a crew member's title to inspect their thread.
+- Chat shows your messages and the lead’s replies. Open **Board** for crew progress, evidence, and the review. Click a crew member's title to inspect their thread.
 - Choose **Stop work** to stop the crew. Changes already applied stay in your checkout. Send another message whenever you're ready.
+- Choose **Archive** on an idle bot in the sidebar or conversation header to move it out of the active list. Conversations, threads, checkouts, and history stay intact. Bots refuses to archive a bot with active work or pending requests. Open **Archived** in the sidebar or **All bots** to inspect or restore an archived bot.
 
 Use a Git repository root on the BB server with at least one commit. Remote machines, temporary worker environments, and project subdirectories cannot host a bot. Every worker and reviewer gets a separate managed worktree. Bots brings in current changes as Git patches. Ignored files stay out. Only supply explicit paths for required read-only inputs.
 
@@ -32,6 +33,9 @@ Workers can message each other and agree to transfer untouched paths. Set **Setu
 ## Inspect from the terminal
 
 ```sh
+bb bots list --all
+bb bots archive c1
+bb bots restore c1
 bb bots runs --all
 bb bots show r1
 bb bots worktrees r1
@@ -39,7 +43,7 @@ bb bots rename r1 "Release Engineer"
 bb bots cancel r1
 ```
 
-Replace `r1` with the run ID from the first command. Run IDs identify internal work records. You never need one in chat. `bb bots start` previews a setup. Only `--launch` starts the bot from the CLI.
+Replace `c1` with a bot ID from `bb bots list --all` (or pass a run ID such as `r1` to `archive` and `restore`). Run IDs identify internal work records. You never need one in chat. `bb bots start` previews a setup. Only `--launch` starts the bot from the CLI.
 
 ## Build locally
 

@@ -7,6 +7,13 @@ export interface GraphThread {
   readonly parentThreadId: string | null;
 }
 
+/** Only Bots' own threads use the job title as their avatar seed. */
+export function botName(thread: { originPluginId: string | null; displayTitle: string }): string | null {
+  const prefix = "Bots · ";
+  if (thread.originPluginId !== "bots" || !thread.displayTitle.startsWith(prefix)) return null;
+  return thread.displayTitle.slice(prefix.length).trim() || null;
+}
+
 export type ThreadGraphNodeKind = "thread" | "subagent";
 
 export interface ThreadGraphNode<T> {
