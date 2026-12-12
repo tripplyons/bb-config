@@ -8,7 +8,6 @@
   ],
   "sidebar.threadListProvider": "bots/threads",
   "sidebar.visiblePluginPanels": [
-    "__bb__/new-thread",
     "__bb__/extensions",
     "__bb__/skills",
     "__bb__/automations",
