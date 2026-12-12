@@ -2,19 +2,18 @@
   "name": "bb-plugin-antigravity",
   "version": "0.2.0",
   "type": "module",
-  "description": "Shows Google Antigravity's weekly and 5-hour limits in bb's Provider Usage and auto-compacts idle Antigravity threads.",
+  "description": "Auto-compacts idle Google Antigravity threads at a configurable token threshold.",
   "engines": {
     "bb": ">=0.51",
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Google Antigravity",
-    "description": "Shows Google Antigravity's weekly and 5-hour limits in Provider Usage and auto-compacts idle Antigravity threads at a configurable token threshold. bb's built-in ACP providers plugin runs the threads.",
+    "name": "Antigravity Auto-Compact",
+    "description": "Auto-compacts idle Google Antigravity threads at a configurable token threshold.",
     "branding": {
       "icon": "./icons/antigravity.svg"
     },
-    "server": "./server.ts",
-    "host": "./host.ts"
+    "server": "./server.ts"
   },
   "scripts": {
     "typecheck": "tsc",

@@ -1,7 +1,8 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_AUTO_COMPACT_TOKENS, registerAutoCompact } from "./auto-compact.js";
+import { DEFAULT_AUTO_COMPACT_TOKENS } from "./auto-compact.js";
 import { PROVIDER_ID } from "./constants.js";
+import antigravity from "./server.js";
 
 type Thread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>;
 type EventHandler = (event: { thread: Thread }) => unknown;
@@ -72,7 +73,7 @@ function createHarness(initialTokens = DEFAULT_AUTO_COMPACT_TOKENS) {
     log,
   } as unknown as BbPluginApi;
 
-  registerAutoCompact(bb, PROVIDER_ID);
+  antigravity(bb);
 
   const emit = async (name: string, thread: Thread) => {
     for (const handler of listeners.get(name) ?? []) {
