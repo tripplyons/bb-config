@@ -152,7 +152,7 @@ function Conversation({ room }: { room: Room }) {
       <Avatar name={room.name} size={36}/>
       <div className="bots-title">
         <h2><ThreadLink id={run.botThreadId} title="Open bot thread">{room.name}</ThreadLink></h2>
-        <p title={room.checkout}>{directory(room.checkout)}{archived ? " · Archived" : room.allowCommit ? " · Commit allowed" : ""}</p>
+        <p title={room.checkout}>{directory(room.checkout)}{archived && " · Archived"}</p>
       </div>
       <div className="bots-tools">
         {working && <Button icon="Square" label="Stop work" className="bots-quiet" onClick={() => confirm(stop ? undefined : run.id)}/>}
