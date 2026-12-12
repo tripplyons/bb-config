@@ -26,6 +26,33 @@ html {
 }
 
 /*
+ * bb 0.52 releases older messages while following the latest one, but reloads them
+ * whenever the history marker is within 3 viewport heights (at least 600px).
+ * The spacer for those messages can then appear and disappear every frame.
+ * Move only the automatic loader out of range while pinned. Scrolling up restores
+ * its measured position. The manual retry button stays in place.
+ */
+.thread-scrollbar [data-scroll-attached] > div >
+  .justify-center.pt-2.mb-3:has(> span[role="status"][aria-live="polite"]) {
+  transform: translateY(min(-400vh, calc(-100vh - 600px)));
+}
+
+/* Leave room to scroll past bb's 4px attachment threshold when the latest messages
+ * fit on screen. Keep that room until history loads or bb snaps back to the bottom. */
+.thread-scrollbar > .min-h-full:has(
+  > div > div > .justify-center.pt-2.mb-3 > span[role="status"][aria-live="polite"]
+) {
+  min-height: calc(100% + 8px);
+}
+
+/* Keep spare space above the messages so prepending history preserves the
+ * distance from the bottom, even on a tall screen. */
+.thread-scrollbar > .min-h-full > div > div >
+  .justify-center.pt-2.mb-3:has(> span[role="status"][aria-live="polite"]) {
+  margin-top: auto;
+}
+
+/*
  * Hide the "Thinking…" and "Working..." indicators at the end of a running thread. bb gives
  * them no class or data attribute, so this matches their structure: the indicator's animated
  * wrapper holds a flow-root div. Inside it, "Thinking…" is a bare "mt-4" div and "Working..."
