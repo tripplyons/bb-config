@@ -206,16 +206,17 @@ describe("auto-sidebar thread list slot", () => {
     expect(slot.queryByText(/Reading thr_arch/)).toBeNull();
   });
 
-  it("hides empty Working and Active sections and shows minimal empty state when there are no threads", async () => {
+  it("keeps New thread available when Working is empty and collapsed", async () => {
     const app = await loadPluginApp(() => import("./app"));
 
+    const onNavigate = vi.fn();
     const emptySlot = renderSlot(
       app.threadLists[0]!,
       {
         activeThreadId: null,
         activeProjectId: null,
         isCompactViewport: false,
-        onNavigate: () => {},
+        onNavigate,
         experimental_scrollElement: document.createElement("div"),
       },
       {
@@ -226,8 +227,17 @@ describe("auto-sidebar thread list slot", () => {
         },
       },
     );
-    expect(emptySlot.getByText("No threads")).toBeTruthy();
-    expect(emptySlot.queryByRole("region", { name: "Working" })).toBeNull();
+    const toggle = emptySlot.getByRole("button", { name: "Working 0" });
+    fireEvent.click(toggle);
+    const create = emptySlot.getByRole("button", { name: "New thread" });
+    fireEvent.click(create);
+    fireEvent.click(create, { metaKey: true });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(emptySlot.inspection.navigateCalls).toEqual([
+      { method: "toCompose", options: { focusPrompt: true, split: false } },
+      { method: "toCompose", options: { focusPrompt: true, split: true } },
+    ]);
+    expect(onNavigate).toHaveBeenCalledTimes(2);
     expect(emptySlot.queryByRole("region", { name: "Active" })).toBeNull();
     expect(emptySlot.queryByRole("region", { name: "Archived" })).toBeNull();
   });

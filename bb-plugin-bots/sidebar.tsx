@@ -11,7 +11,7 @@ import {
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AutoSidebarThreadList, PREVIEW_CLASS, ROW_ACTIVE_CLASS, ROW_CLASS, ROW_HOVER_CLASS,
-  SECTION_CLASS, SECTION_HEADER_CLASS, SHORTCUT_CLASS, SHOW_MORE_CLASS,
+  SECTION_CLASS, SECTION_HEADER_CLASS, SECTION_ACTION_CLASS as action, SHORTCUT_CLASS, SHOW_MORE_CLASS,
 } from "../shared/auto-sidebar/thread-list";
 import { plainPreviewText } from "../shared/thread-preview/preview-text";
 import { type Card, rpcContract } from "./rpc";
@@ -20,7 +20,6 @@ import { Avatar, Button, Problem, directory, remember, stored, useBotArchive } f
 export const chat = "chat";
 export const useBots = () => useRpcQuery({ contract: rpcContract, method: "bots", input: {} });
 const limit = 5;
-const action = "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 
 function Row({ card, current, compact, numbered, busy, onNavigate, onArchiveChange }: {
   card: Card; current: boolean; compact: boolean; numbered: boolean; busy: boolean;

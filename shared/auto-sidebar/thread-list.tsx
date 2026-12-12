@@ -85,6 +85,7 @@ const LEAF_SLOT_REM = 1.25;
 const ROW_GAP_REM = 0.125;
 const TREE_LINE_BG = "bg-muted-foreground/40";
 
+export const SECTION_ACTION_CLASS = "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 export const SECTION_CLASS = "flex flex-col gap-0.5";
 export const SECTION_HEADER_CLASS =
   "flex w-full items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
@@ -721,9 +722,12 @@ export function AutoSidebarThreadList({
     nodes: sections[meta.id],
   }));
 
-  const visibleSections = sectionEntries.filter((entry) => entry.nodes.length > 0);
+  const navigate = useBbNavigate();
+  const visibleSections = sectionEntries.filter(
+    (entry) => entry.id === "working" || entry.nodes.length > 0,
+  );
 
-  if (visibleSections.length === 0) {
+  if (sectionEntries.every((entry) => entry.nodes.length === 0)) {
     if (status === "loading") {
       return (
         <div role="status" className="px-3 py-4 text-xs text-muted-foreground">
@@ -738,12 +742,6 @@ export function AutoSidebarThreadList({
         </div>
       );
     }
-    return (
-      <div className="flex items-center gap-2 px-3 py-4 text-xs text-muted-foreground">
-        <BbIcon name="MessageSquare" className="size-4 shrink-0" />
-        <span>No threads</span>
-      </div>
-    );
   }
 
   return (
@@ -783,33 +781,50 @@ export function AutoSidebarThreadList({
 
         return (
           <section key={section.id} aria-label={section.label} className={SECTION_CLASS}>
-            <button
-              type="button"
-              aria-expanded={!isCollapsed}
-              onClick={() => toggleSectionCollapse(section.id)}
-              className={SECTION_HEADER_CLASS}
-            >
-              <BbIcon
-                name={isCollapsed ? "ChevronRight" : "ChevronDown"}
-                className="size-3 shrink-0"
-              />
-              <span className="truncate">{section.label}</span>
-              <span
-                className="tabular-nums text-[11px] opacity-80"
-                aria-label={countReady ? undefined : "Counting"}
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                aria-expanded={!isCollapsed}
+                onClick={() => toggleSectionCollapse(section.id)}
+                className={SECTION_HEADER_CLASS}
               >
-                {totalCount}
-              </span>
-              {showRollupGlyph && rollupStatus !== null ? (
-                <span className="ml-auto inline-flex shrink-0 items-center">
-                  <ThreadStatusGlyph
-                    indicator={rollupStatus.indicator}
-                    rowStatus={rollupStatus.rowStatus}
-                    size="compact"
-                  />
+                <BbIcon
+                  name={isCollapsed ? "ChevronRight" : "ChevronDown"}
+                  className="size-3 shrink-0"
+                />
+                <span className="truncate">{section.label}</span>
+                <span
+                  className="tabular-nums text-[11px] opacity-80"
+                  aria-label={countReady ? undefined : "Counting"}
+                >
+                  {totalCount}
                 </span>
-              ) : null}
-            </button>
+                {showRollupGlyph && rollupStatus !== null ? (
+                  <span className="ml-auto inline-flex shrink-0 items-center">
+                    <ThreadStatusGlyph
+                      indicator={rollupStatus.indicator}
+                      rowStatus={rollupStatus.rowStatus}
+                      size="compact"
+                    />
+                  </span>
+                ) : null}
+              </button>
+              {section.id === "working" && (
+                <button
+                  type="button"
+                  className={SECTION_ACTION_CLASS}
+                  data-working-new-thread=""
+                  aria-label="New thread"
+                  title="New thread"
+                  onClick={(event) => {
+                    navigate.toCompose({ focusPrompt: true, split: event.metaKey || event.ctrlKey });
+                    onNavigate();
+                  }}
+                >
+                  <BbIcon name="Plus" className="size-3.5" />
+                </button>
+              )}
+            </div>
 
             {!isCollapsed ? (
               <div className="flex flex-col gap-0.5">
