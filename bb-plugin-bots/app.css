@@ -320,3 +320,52 @@
   .bots-questions { padding: .3rem .55rem .5rem; }
   .bots-questions footer .bots-btn { padding-inline: .4rem; }
 }
+
+.bots-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .25rem;
+}
+.bots-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  container-type: inline-size;
+  gap: 4%;
+  width: 100%;
+  aspect-ratio: 1;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: .45rem;
+  background: transparent;
+  outline: none;
+  color: inherit;
+  text-decoration: none;
+  line-height: 1.15;
+  text-align: center;
+}
+.bots-tile[aria-current],
+.bots-tile:focus { background: var(--muted); }
+.bots-tile > .bots-avatar { flex: none; }
+.bots-tile-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: min(12.4cqi, .9375rem);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  width: 94%;
+  text-wrap: balance;
+}
+.bots-tile-state { position: absolute; top: .25rem; right: .25rem; display: flex; }
+.bots-tile-unread {
+  position: absolute;
+  top: .35rem;
+  left: .35rem;
+  width: .42rem;
+  height: .42rem;
+  border-radius: 50%;
+  background: var(--primary);
+}

@@ -8,10 +8,10 @@ import {
   useBbNavigate,
   useSidebarThreadShortcut,
 } from "@get-bb/plugin-sdk/app";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
-  AutoSidebarThreadList, PREVIEW_CLASS, ROW_ACTIVE_CLASS, ROW_CLASS, ROW_HOVER_CLASS,
-  SECTION_CLASS, SECTION_HEADER_CLASS, SECTION_ACTION_CLASS as action, SHORTCUT_CLASS, SHOW_MORE_CLASS,
+  AutoSidebarThreadList, PREVIEW_CLASS, ROW_CLASS, ROW_HOVER_CLASS,
+  SECTION_CLASS, SECTION_HEADER_CLASS, SECTION_ACTION_CLASS as action, SHOW_MORE_CLASS,
 } from "../shared/auto-sidebar/thread-list";
 import { plainPreviewText } from "../shared/thread-preview/preview-text";
 import { type Card, rpcContract } from "./rpc";
@@ -19,26 +19,56 @@ import { Avatar, Button, Problem, directory, remember, stored, useBotArchive } f
 
 export const chat = "chat";
 export const useBots = () => useRpcQuery({ contract: rpcContract, method: "bots", input: {} });
-const limit = 5;
+function subscribeSeen(update: () => void) {
+  window.addEventListener("bb-bots-seen", update);
+  window.addEventListener("storage", update);
+  return () => {
+    window.removeEventListener("bb-bots-seen", update);
+    window.removeEventListener("storage", update);
+  };
+}
 
-function Row({ card, current, compact, numbered, busy, onNavigate, onArchiveChange }: {
-  card: Card; current: boolean; compact: boolean; numbered: boolean; busy: boolean;
-  onNavigate: () => void; onArchiveChange: (id: string, archive: boolean) => void;
+function Tile({ card, current, onNavigate }: {
+  card: Card; current: boolean; onNavigate: () => void;
 }) {
   const nav = useBbNavigate();
   const pluginId = experimental_usePluginId();
-  const assigned = useSidebarThreadShortcut(card.threadId);
-  const shortcut = numbered ? assigned : null;
+  const shortcut = useSidebarThreadShortcut(card.threadId);
+  const unread = useSyncExternalStore(subscribeSeen,
+    () => card.lastReplyAt > Number(stored(`seen.${card.id}`)));
+  const state = card.needs ? "waiting-for-input" : card.working ? "runtime" : undefined;
+  const label = [card.name, directory(card.checkout), card.needs ? `${card.needs} need you` :
+    card.working ? "working" : "", unread && "unread"].filter(Boolean).join(", ");
+  return <a className="bots-tile" data-bot-row={card.id}
+    href={`/plugins/${pluginId}/${chat}/${card.id}`} aria-current={current ? "page" : undefined}
+    data-sidebar-thread-shortcut-target="" data-sidebar-thread-id={card.threadId}
+    aria-keyshortcuts={shortcut?.ariaKeyshortcuts} aria-label={label}
+    title={shortcut ? `${label} (${shortcut.label})` : label}
+    onClick={e => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      nav.toPluginPanel(chat, { subPath: card.id });
+      onNavigate();
+    }}>
+    <Avatar name={card.name} size="37%"/>
+    <span className="bots-tile-name">{card.name}</span>
+    {state && <span className="bots-tile-state" aria-hidden="true"><Status indicator={state} size="compact"/></span>}
+    {unread && <span className="bots-tile-unread" aria-hidden="true"/>}
+  </a>;
+}
+
+function Row({ card, busy, onArchiveChange }: {
+  card: Card; busy: boolean; onArchiveChange: (id: string, archive: boolean) => void;
+}) {
+  const nav = useBbNavigate();
+  const pluginId = experimental_usePluginId();
   const preview = plainPreviewText(card.lastMessage);
   const running = card.working;
   const archived = card.archivedAt !== null;
   const archiveBlocked = card.needs > 0 ? "Answer pending requests before archiving" : running ? "Stop active work before archiving" : undefined;
   return <div className="flex min-w-0" data-bot-row={card.id}>
-    <div className={`${ROW_CLASS} items-start ${current ? ROW_ACTIVE_CLASS : ROW_HOVER_CLASS} has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-inset`}>
-      <a href={`/plugins/${pluginId}/${chat}/${card.id}`} aria-current={current ? "page" : undefined}
-        data-sidebar-thread-shortcut-target={numbered ? "" : undefined}
-        data-sidebar-thread-id={numbered ? card.threadId : undefined}
-        aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+    <div className={`${ROW_CLASS} items-start ${ROW_HOVER_CLASS} has-[:focus-visible]:ring-1 has-[:focus-visible]:ring-ring has-[:focus-visible]:ring-inset`}>
+      <a href={`/plugins/${pluginId}/${chat}/${card.id}`}
         aria-label={`${card.name}, ${directory(card.checkout)}${archived ? ", archived" : card.needs ? `, ${card.needs} need you` : running ? ", working" : ""}`}
         title={`${card.checkout}\n${preview}`}
         className="flex min-w-0 flex-1 items-start gap-1.5 py-1 pr-1 text-left text-inherit no-underline outline-none"
@@ -46,7 +76,6 @@ function Row({ card, current, compact, numbered, busy, onNavigate, onArchiveChan
           if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
           e.preventDefault();
           nav.toPluginPanel(chat, { subPath: card.id });
-          onNavigate();
         }}>
         <span className="inline-flex h-5 shrink-0 items-center">
           {!archived && (card.needs || running) ? <Status indicator={card.needs ? "waiting-for-input" : "runtime"}/> : <Avatar name={card.name} size={18}/>}
@@ -60,11 +89,10 @@ function Row({ card, current, compact, numbered, busy, onNavigate, onArchiveChan
           {preview && <span className={PREVIEW_CLASS}>{preview}</span>}
         </span>
       </a>
-      {shortcut && <kbd className={`${SHORTCUT_CLASS} mt-1.5 group-hover/row:opacity-0 group-focus-within/row:opacity-0`}>{shortcut.label}</kbd>}
-      <div className={`mt-0.5 flex shrink-0 items-center gap-0.5 ${compact ? "" : "pointer-events-none absolute right-1 rounded bg-accent opacity-0 transition-opacity group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100"}`}>
+      <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
         <button type="button" aria-label={`Open ${card.name} thread`} title="Open thread"
           className={action}
-          onClick={() => { nav.toThread(card.threadId); onNavigate(); }}>
+          onClick={() => { nav.toThread(card.threadId); }}>
           <Icon name="MessageSquare" className="size-3.5"/>
         </button>
         {!archived && <button type="button" aria-label={`Archive ${card.name}`}
@@ -83,8 +111,8 @@ function Row({ card, current, compact, numbered, busy, onNavigate, onArchiveChan
 
 type List = ReturnType<typeof useBots>;
 type Tab = "active" | "archived";
-function Bots({ list, selected, all = false, tab = "active", compact = false, onNavigate = () => {} }: {
-  list: List; selected?: string; all?: boolean; tab?: Tab; compact?: boolean; onNavigate?: () => void;
+function Bots({ list, selected, all = false, tab = "active", onNavigate = () => {} }: {
+  list: List; selected?: string; all?: boolean; tab?: Tab; onNavigate?: () => void;
 }) {
   const { data, error, refetch } = list;
   const nav = useBbNavigate();
@@ -96,9 +124,8 @@ function Bots({ list, selected, all = false, tab = "active", compact = false, on
   const needs = active?.reduce((sum, b) => sum + b.needs, 0) ?? 0;
   const source = tab === "archived" ? archived : active;
   const query = search.trim().toLowerCase();
-  const rows = source?.filter((b, i) => all
-    ? `${b.name} ${b.checkout} ${b.lastMessage}`.toLowerCase().includes(query)
-    : i < limit || b.needs > 0 || b.id === selected);
+  const rows = all && query ? source?.filter(b =>
+    `${b.name} ${b.checkout} ${b.lastMessage}`.toLowerCase().includes(query)) : source;
 
   return <section aria-label="Bots" className={SECTION_CLASS}>
     <div className="flex items-center gap-0.5">
@@ -130,16 +157,17 @@ function Bots({ list, selected, all = false, tab = "active", compact = false, on
       {all && <input type="search" aria-label="Find a bot" placeholder={tab === "archived" ? "Search archived bots" : "Search bots"} value={search} className="bots-input" onChange={e => filter(e.target.value)}/>}
       {error && <button className={SHOW_MORE_CLASS} title={error.message} onClick={() => void refetch()}>Retry loading bots</button>}
       {archive.error && <Problem message={archive.error}/>}
-      {rows?.map(card => <Row key={card.id} numbered={!all} card={card} current={card.id === selected} compact={compact}
-        busy={archive.busy} onNavigate={onNavigate} onArchiveChange={archive.setArchived}/>)}
+      {all ? rows?.map(card => <Row key={card.id} card={card}
+        busy={archive.busy} onArchiveChange={archive.setArchived}/>) :
+        !!rows?.length && <div className="bots-grid">
+          {rows.map(card => <Tile key={card.id} card={card} current={card.id === selected} onNavigate={onNavigate}/>)}
+        </div>}
       {all && rows?.length === 0 && <p className="p-2 text-xs text-muted-foreground">
         {query ? (tab === "archived" ? "No matching archived bots" : "No matching bots")
           : tab === "archived" ? "No archived bots."
           : archived?.length ? "No active bots. Use + to create a bot or check Archived." : "Use + to create a bot."}
       </p>}
-      {!all && active && rows && rows.length < active.length ?
-        <button type="button" className={SHOW_MORE_CLASS} onClick={() => { nav.toPluginPanel(chat, { subPath: "all" }); onNavigate(); }}>All bots</button> :
-        !all && archived && archived.length > 0 &&
+      {!all && archived && archived.length > 0 &&
         <button type="button" className={SHOW_MORE_CLASS} onClick={() => { nav.toPluginPanel(chat, { subPath: "all/archived" }); onNavigate(); }}>Archived ({archived.length})</button>}
     </>}
   </section>;
@@ -147,7 +175,7 @@ function Bots({ list, selected, all = false, tab = "active", compact = false, on
 
 export function AllBots({ tab = "active" }: { tab?: Tab }) {
   const list = useBots();
-  return <div className="bots-directory"><Bots list={list} all tab={tab} compact/></div>;
+  return <div className="bots-directory"><Bots list={list} all tab={tab}/></div>;
 }
 
 // BB assigns positions and honors user bindings. Its jump opens the raw BB
@@ -195,7 +223,7 @@ export function ThreadList(props: PluginThreadListProps) {
   const reserved = useMemo(() => new Set(list.data?.map(b => b.threadId)), [list.data]);
   return <>
     <div className="px-1.5 py-1.5" ref={section}>
-      <Bots list={list} compact={props.isCompactViewport} selected={selected} onNavigate={props.onNavigate}/>
+      <Bots list={list} selected={selected} onNavigate={props.onNavigate}/>
     </div>
     <AutoSidebarThreadList {...props} reserved={reserved} collapseGroup="auto-sidebar"/>
   </>;

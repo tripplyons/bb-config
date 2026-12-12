@@ -399,8 +399,8 @@ describe("bot conversations", () => {
 
   it("skips archived bots in default navigation, and supports finding and restoring them", async () => {
     const cards = [
-      { id: "c1", name: "Old Bot", checkout: "/tmp/a", threadId: "thr_1", updatedAt: 300, archivedAt: 250, needs: 2, working: false, lastMessage: "Done" },
-      { id: "c2", name: "Active Bot", checkout: "/tmp/b", threadId: "thr_2", updatedAt: 200, archivedAt: null, needs: 0, working: false, lastMessage: "Ready" },
+      { id: "c1", name: "Old Bot", checkout: "/tmp/a", threadId: "thr_1", updatedAt: 300, archivedAt: 250, needs: 2, working: false, lastReplyAt: 0, lastMessage: "Done" },
+      { id: "c2", name: "Active Bot", checkout: "/tmp/b", threadId: "thr_2", updatedAt: 200, archivedAt: null, needs: 0, working: false, lastReplyAt: 0, lastMessage: "Ready" },
     ];
     const restore = vi.fn().mockResolvedValue({ botId: "c1", archivedAt: null, changed: true });
 

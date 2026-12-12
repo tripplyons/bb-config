@@ -99,13 +99,18 @@ export function registerView(rt: Runtime): void {
       ).map(t => t.id));
       return bots.map(r => {
         const archivedAt = archived.get(r.botId) ?? null;
+        const last = board.lastChatMessage(r.botId);
+        const questions = archivedAt !== null || r.status !== "running" ? [] :
+          board.listNodes(r.id, "question", { statuses: ["open"] }).filter(q => q.data.audience === "user");
         return {
           id: r.botId, name: r.settings.name, checkout: r.settings.checkout, threadId: r.botThreadId!,
           updatedAt: r.updatedAt,
           archivedAt,
-          needs: archivedAt !== null || r.status !== "running" ? 0 : board.listNodes(r.id, "question", { statuses: ["open"] }).filter(q => q.data.audience === "user").length,
+          needs: questions.length,
+          lastReplyAt: Math.max(last?.origin === "bot" ? last.createdAt : 0,
+            r.summary ? r.finishedAt ?? 0 : 0, ...questions.map(q => q.createdAt)),
           working: archivedAt !== null ? false : active.has(r.botThreadId!) || (r.status === "running" && !!(board.countNodes(r.id, "goal") || board.countNodes(r.id, "intent"))),
-          lastMessage: oneLine(board.lastChatMessage(r.botId)?.summary ?? r.summary ?? r.request, 100),
+          lastMessage: oneLine(last?.summary ?? r.summary ?? r.request, 100),
         };
       });
     },

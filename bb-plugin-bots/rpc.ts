@@ -144,7 +144,7 @@ export type Timeline = z.infer<typeof timeline>;
 const card = z.object({
   id: botId, name: key, checkout: z.string(), threadId: key, updatedAt: z.number(),
   archivedAt: z.number().nullable(),
-  needs: z.number(), working: z.boolean(), lastMessage: z.string(),
+  needs: z.number(), working: z.boolean(), lastMessage: z.string(), lastReplyAt: z.number(),
 });
 export type Card = z.infer<typeof card>;
 const room = z.object({

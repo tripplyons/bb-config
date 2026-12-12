@@ -4,6 +4,12 @@ import { rpcContract, type NodeView, type Room, type Timeline } from "./rpc";
 import { Decision } from "./questions";
 import { Button, Problem, ThreadLink, errorText, remember, stored } from "./ui";
 
+export function markSeen(marker: string, latest: number) {
+  if (Number(stored(marker)) >= latest) return;
+  remember(marker, String(latest));
+  window.dispatchEvent(new Event("bb-bots-seen"));
+}
+
 function Bubble({ name, time, self, children, actions, reference }: {
   name: string; time: number; self?: boolean; children: ReactNode; actions?: ReactNode; reference?: string;
 }) {
@@ -134,7 +140,7 @@ export function Feed({ room, quote, choose }: {
     if (panel) panel.scrollTop = panel.scrollHeight;
     pinned.current = true;
     setBelow(false);
-    remember(marker, String(latest));
+    markSeen(marker, latest);
   };
   useLayoutEffect(() => {
     if (pinned.current) bottom();
@@ -168,7 +174,7 @@ export function Feed({ room, quote, choose }: {
       const panel = e.currentTarget;
       pinned.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 44;
       if (pinned.current) {
-        remember(marker, String(latest));
+        markSeen(marker, latest);
         setBelow(false);
       }
     }}>

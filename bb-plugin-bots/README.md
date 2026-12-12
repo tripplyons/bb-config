@@ -11,7 +11,9 @@ Give a bot a job title, choose its checkout, and send a message. The bot stays i
 
 For example, send "Add a keyboard shortcut for search and test it." Then ask "Which keys did you choose?" or "Make it work on Windows too." Questions go to the bot. The bot coordinates work and review when a message calls for changes.
 
-Use **Cmd+1** through **Cmd+9** on Mac to open the corresponding visible sidebar row. Bots count first when expanded. BB uses **Control** for these shortcuts in a Mac browser. You can also open **Bots** from the navigation rail. Open a bot's BB thread by clicking its title.
+The sidebar shows active bots in three columns. A dot marks an unread reply, a spinner shows work in progress, and the input indicator flags a pending decision. Open **All bots** for previews and management controls.
+
+Use **Cmd+1** through **Cmd+9** on Mac to open the corresponding visible sidebar item. Bots count first when expanded. BB uses **Control** for these shortcuts in a Mac browser. You can also open **Bots** from the navigation rail. Open a bot's BB thread by clicking its title.
 
 ## Change settings
 
@@ -24,7 +26,7 @@ Only the bot may make the one approved commit, on the current branch, after revi
 - Reply to a message to quote it. Answer questions in chat or open **Needs you** for suggested options. Open a linked BB request to handle a tool approval.
 - Chat shows your messages and the lead’s replies. Open **Board** for crew progress, evidence, and the review. Click a crew member's title to inspect their thread.
 - Choose **Stop work** to stop the crew. Changes already applied stay in your checkout. Send another message whenever you're ready.
-- Choose **Archive** on an idle bot in the sidebar or conversation header to move it out of the active list. Conversations, threads, checkouts, and history stay intact. Bots refuses to archive a bot with active work or pending requests. Open **Archived** in the sidebar or **All bots** to inspect or restore an archived bot.
+- Choose **Archive** on an idle bot in **All bots** or the conversation header to move it out of the active list. Conversations, threads, checkouts, and history stay intact. Bots refuses to archive a bot with active work or pending requests. Open **Archived** in the sidebar or **All bots** to inspect or restore an archived bot.
 
 Use a Git repository root on the BB server with at least one commit. Remote machines, temporary worker environments, and project subdirectories cannot host a bot. Every worker and reviewer gets a separate managed worktree. Bots brings in current changes as Git patches. Ignored files stay out. Only supply explicit paths for required read-only inputs.
 
