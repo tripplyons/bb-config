@@ -51,6 +51,34 @@ afterEach(() => {
 });
 
 describe("Bots and threads", () => {
+  it("moves bots in both directions and restores their order when the server list changes", async () => {
+    const order = (root: HTMLElement) =>
+      Array.from(root.querySelectorAll("[data-bot-row]"), tile => tile.getAttribute("data-bot-row"));
+    function drag(source: HTMLElement, target: HTMLElement) {
+      const dataTransfer = { setData: vi.fn() };
+      fireEvent.dragStart(source, { dataTransfer });
+      expect(fireEvent.dragOver(target, { dataTransfer })).toBe(false);
+      fireEvent.drop(target, { dataTransfer });
+      fireEvent.dragEnd(source, { dataTransfer });
+    }
+
+    const {slot, onNavigate} = await sidebar([card(1), card(2), card(3)]);
+    expect(order(slot.container)).toEqual(["c1", "c2", "c3"]);
+    drag(slot.getByRole("link", {name:/Release Lead 3/}), slot.getByRole("link", {name:/Release Lead 1/}));
+    expect(order(slot.container)).toEqual(["c3", "c1", "c2"]);
+    expect(onNavigate).not.toHaveBeenCalled();
+    slot.lifecycle.unmount();
+
+    const {slot:again} = await sidebar([card(2), card(3, 1), card(1)]);
+    expect(order(again.container)).toEqual(["c3", "c1", "c2"]);
+    const moved = again.getByRole("link", {name:/Release Lead 3/});
+    drag(moved, again.getByRole("link", {name:/Release Lead 2/}));
+    expect(order(again.container)).toEqual(["c1", "c2", "c3"]);
+    expect(again.inspection.navigateCalls).toHaveLength(0);
+    fireEvent.click(again.getByText("Release Lead 3"));
+    expect(again.inspection.navigateCalls.at(-1)).toMatchObject({path:"chat", options:{subPath:"c3"}});
+  });
+
   it("renders bots first and keeps ordinary groups, nested crew work and selection", async () => {
     const {slot, onNavigate} = await sidebar([card(1), card(2, 1)], "c1/r1");
     expect(slot.getAllByRole("region").map(n => n.getAttribute("aria-label"))).toEqual(["Bots", "Working", "Active", "Archived"]);

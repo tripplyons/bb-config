@@ -3,6 +3,7 @@
 
 import { BoardError, oneLine, type BoardNode, type Run, type Target } from "./board.js";
 import { sendAnswers } from "./decisions.js";
+import { QUESTION_ROUTING } from "./prompts.js";
 import { requestText } from "./bots.js";
 import { draftSchema, type BoardView, FACT_LIMIT, type NodeView, rpcContract } from "./rpc.js";
 import { type Role } from "./shared.js";
@@ -158,7 +159,7 @@ export function registerView(rt: Runtime): void {
         });
         if (run.status !== "running") input.push({
           type: "text", mentions: [], visibility: "agent-only",
-          text: "[Bots] Stay in this conversation. Reply directly to questions and use bots_configure for requested settings changes. If the user asks for work, call bots_set_goals with add first, then coordinate workers and independent review. No separate launch is needed.",
+          text: `[Bots] Stay in this conversation. ${QUESTION_ROUTING} If the user asks for work, call bots_set_goals with add first, then coordinate workers and independent review. No separate launch is needed.`,
         });
         await bb.sdk.threads.send({ threadId: run.botThreadId, mode: request.mode, input });
         return { id: board.post(run.id, "user", text, {

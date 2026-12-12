@@ -47,10 +47,7 @@ export default definePluginApp(app => {
   });
   app.slots.navPanel({
     id: path, title: "Bots", icon: "Bot", path, component: Page,
-    experimental_useBadge() {
-      const count = useBots().data?.reduce((n, c) => n + (c.archivedAt === null ? c.needs : 0), 0);
-      return count ? {count, tone: "warning", label: `${count} open ${count === 1 ? "decision" : "decisions"}`} : null;
-    },
+    experimental_hideFromNavigation: true,
     experimental_usePageTitle({ subPath }) {
       const cards = useBots().data;
       if (subPath === "all") return { title: "All bots", windowTitle: "All bots · Bots" };

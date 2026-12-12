@@ -452,6 +452,17 @@ describe("the Bots page", () => {
     expect(isError(await t.call("bots_finish_run", {status:"complete",summary:"Done."},bot))).toBe(true);
   });
 
+  it("preserves read-only investigation guidance for an idle bot follow-up", async () => {
+    const t = await setup();
+    await startRun(t);
+    await rpc(t, "cancel", { runId: "r1" });
+    await rpc(t, "say", { botId: "c1", request: message("Which upstream changes are missing?") });
+    const guidance = t.sends.at(-1)?.input[1]?.text;
+    expect(guidance).toContain("requires investigation, delegate it");
+    expect(guidance).toContain("bots_dispatch with writes: []");
+    expect(guidance).not.toContain("Reply directly to questions");
+  });
+
   it("accepts messages after a stop without restarting paused work or leaking a grant", async () => {
     const t = await setup();
     const bot = await startRun(t, {allowCommit:true});
@@ -695,6 +706,23 @@ describe("bots crew coordination", () => {
     expect(config.instructions).toContain("Build under 10s");
     expect(config.instructions).toContain("Do not delete tests");
     expect(text(await t.call("bots_overview", {}, bot))).toMatch(/workers use worktrees/);
+  });
+
+  it("routes research questions to read-only workers at kickoff and on later turns", async () => {
+    const t = await setup();
+    const question = "How does our fork compare with upstream and open PRs?";
+    const bot = await startRun(t, { name: "FullDex Contributor", goals: [question] });
+    for (const prompt of [t.spawns[0]!.prompt, (await t.configure(bot)).instructions]) {
+      expect(prompt).toContain("known facts, status requests and casual chat directly");
+      expect(prompt).toContain("Handle settings yourself with bots_configure");
+      expect(prompt).toContain("requires investigation, delegate it even when phrased conversationally");
+      expect(prompt).toContain(question);
+      expect(prompt).toContain("bots_dispatch with writes: [] for read-only workers");
+      expect(prompt).not.toContain("Answer questions directly.");
+    }
+    const result = await t.call("bots_dispatch", { intents: [{ summary: question, writes: [] }] }, bot);
+    expect(isError(result)).toBe(false);
+    expect(t.spawns[1]!.prompt).toContain("You may change only these paths: none. Report findings only.");
   });
 
   it("runs dependent intents in order and gates finishing on recorded facts", async () => {

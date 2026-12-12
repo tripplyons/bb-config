@@ -15,7 +15,7 @@ import {
 } from "../shared/auto-sidebar/thread-list";
 import { plainPreviewText } from "../shared/thread-preview/preview-text";
 import { type Card, rpcContract } from "./rpc";
-import { Avatar, Button, Problem, directory, remember, stored, useBotArchive } from "./ui";
+import { Avatar, Button, Problem, directory, remember, stored, useBotArchive, useDraft } from "./ui";
 
 export const chat = "chat";
 export const useBots = () => useRpcQuery({ contract: rpcContract, method: "bots", input: {} });
@@ -28,7 +28,14 @@ function subscribeSeen(update: () => void) {
   };
 }
 
-function Tile({ card, current, onNavigate }: {
+function parseOrder(value: unknown): string[] {
+  return Array.isArray(value) && value.every(id => typeof id === "string") ? value : [];
+}
+
+function Tile({ card, current, onNavigate, dragging, target, setDragging, setTarget, move }: {
+  dragging: string | null; target: string | null;
+  setDragging: (id: string | null) => void; setTarget: (id: string | null) => void;
+  move: (from: string, to: string) => void;
   card: Card; current: boolean; onNavigate: () => void;
 }) {
   const nav = useBbNavigate();
@@ -39,7 +46,36 @@ function Tile({ card, current, onNavigate }: {
   const state = card.needs ? "waiting-for-input" : card.working ? "runtime" : undefined;
   const label = [card.name, directory(card.checkout), card.needs ? `${card.needs} need you` :
     card.working ? "working" : "", unread && "unread"].filter(Boolean).join(", ");
-  return <a className="bots-tile" data-bot-row={card.id}
+  function endDrag() {
+    setDragging(null);
+    setTarget(null);
+  }
+  return <a className="bots-tile" data-bot-row={card.id} draggable
+    data-dragging={dragging === card.id || undefined}
+    data-drop-target={target === card.id || undefined}
+    onDragStart={e => {
+      e.stopPropagation();
+      e.dataTransfer.clearData?.();
+      e.dataTransfer.setData("application/x-bb-bot", card.id);
+      e.dataTransfer.effectAllowed = "move";
+      setDragging(card.id);
+    }}
+    onDragOver={e => {
+      if (!dragging) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = "move";
+      setTarget(dragging === card.id ? null : card.id);
+    }}
+    onDragLeave={() => { if (target === card.id) setTarget(null); }}
+    onDragEnd={endDrag}
+    onDrop={e => {
+      if (!dragging) return;
+      e.preventDefault();
+      e.stopPropagation();
+      endDrag();
+      if (dragging !== card.id) move(dragging, card.id);
+    }}
     href={`/plugins/${pluginId}/${chat}/${card.id}`} aria-current={current ? "page" : undefined}
     data-sidebar-thread-shortcut-target="" data-sidebar-thread-id={card.threadId}
     aria-keyshortcuts={shortcut?.ariaKeyshortcuts} aria-label={label}
@@ -119,7 +155,25 @@ function Bots({ list, selected, all = false, tab = "active", onNavigate = () => 
   const archive = useBotArchive();
   const [collapsed, setCollapsed] = useState(() => !all && stored("collapsed") === "true");
   const [search, filter] = useState("");
-  const active = useMemo(() => data?.filter(b => b.archivedAt === null), [data]);
+  const [order, saveOrder] = useDraft<string[]>("sidebarOrder", [], parseOrder);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [target, setTarget] = useState<string | null>(null);
+  const active = useMemo(() => {
+    const cards = data?.filter(b => b.archivedAt === null);
+    if (all || !order.length) return cards;
+    const rank = new Map(order.map((id, i) => [id, i]));
+    return cards?.sort((a, b) => (rank.get(a.id) ?? order.length) - (rank.get(b.id) ?? order.length));
+  }, [data, order, all]);
+  function move(from: string, to: string) {
+    const ids = active?.map(card => card.id);
+    if (!ids) return;
+    const start = ids.indexOf(from);
+    const end = ids.indexOf(to);
+    if (start < 0 || end < 0) return;
+    ids.splice(start, 1);
+    ids.splice(end, 0, from);
+    saveOrder(ids);
+  }
   const archived = useMemo(() => data?.filter(b => b.archivedAt !== null).sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0)), [data]);
   const needs = active?.reduce((sum, b) => sum + b.needs, 0) ?? 0;
   const source = tab === "archived" ? archived : active;
@@ -160,7 +214,8 @@ function Bots({ list, selected, all = false, tab = "active", onNavigate = () => 
       {all ? rows?.map(card => <Row key={card.id} card={card}
         busy={archive.busy} onArchiveChange={archive.setArchived}/>) :
         !!rows?.length && <div className="bots-grid">
-          {rows.map(card => <Tile key={card.id} card={card} current={card.id === selected} onNavigate={onNavigate}/>)}
+          {rows.map(card => <Tile key={card.id} card={card} current={card.id === selected} onNavigate={onNavigate}
+            dragging={dragging} target={target} setDragging={setDragging} setTarget={setTarget} move={move}/>)}
         </div>}
       {all && rows?.length === 0 && <p className="p-2 text-xs text-muted-foreground">
         {query ? (tab === "archived" ? "No matching archived bots" : "No matching bots")

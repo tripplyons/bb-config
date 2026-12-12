@@ -9,7 +9,7 @@ Give a bot a job title, choose its checkout, and send a message. The bot stays i
 3. Choose a project and its local Git checkout. Choose the bot model and effort. Workers and reviewers follow the bot's model unless you choose their models separately. The crew cap counts workers and reviewers together. It excludes the bot.
 4. Leave **Allow one commit after review** off to keep changes uncommitted. Send your first message.
 
-For example, send "Add a keyboard shortcut for search and test it." Then ask "Which keys did you choose?" or "Make it work on Windows too." Questions go to the bot. The bot coordinates work and review when a message calls for changes.
+For example, send "Add a keyboard shortcut for search and test it." Then ask "Which keys did you choose?" or "Make it work on Windows too." The bot answers from known facts and reports status directly. If you ask "How does our fork compare with upstream and open PRs?", the bot assigns read-only workers to investigate and summarizes their evidence. When you request changes, the bot coordinates implementation and review.
 
 The sidebar shows active bots in three columns. A dot marks an unread reply, a spinner shows work in progress, and the input indicator flags a pending decision. Open **All bots** for previews and management controls.
 

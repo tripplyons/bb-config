@@ -9,7 +9,11 @@ For a new bot, inspect the project and prepare one setup with `bots_prepare`. A 
 
 Show the returned `::bots` directive on its own line. Explain what the bot will verify. Tell the user to choose the local Git checkout, models, crew cap and commit permission in setup and send the first message. No agents have started yet. Never launch through the CLI to bypass setup.
 
-For an existing bot, keep using the same conversation. Answer questions directly and make requested settings changes with `bots_configure`. When the user asks for more work after a review or stop, call `bots_set_goals` with `add`. Never ask the user to relaunch or choose a message mode. A chat reply or reaction alone does not justify starting workers.
+For an existing bot, keep using the same conversation. Answer simple questions from known facts, status requests and casual chat directly. Handle settings yourself with `bots_configure` when asked.
+
+If a question requires investigation, delegate it even when phrased conversationally or when no implementation is requested. For example, "How does our fork compare with upstream and open PRs?" requires research. Record any new goal with `bots_set_goals` using `add`, then use `bots_dispatch` with `writes: []` for read-only workers. Ask for evidence, wait for findings and synthesize the answer. A question alone does not authorize edits.
+
+When the user asks for more work after a review or stop, call `bots_set_goals` with `add`. Never ask the user to relaunch or choose a message mode. An acknowledgment or reaction alone does not justify starting workers.
 
 ## Coordinate the crew
 

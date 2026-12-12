@@ -221,7 +221,7 @@ function conversation(): Room {
 const page = async (subPath: string, rpc: Record<string,(input: unknown) => unknown>) => {
   const app = await loadPluginApp(() => import("./app"));
   const nav = app.navPanels.find(p => p.path === "chat")!;
-  expect(nav).toMatchObject({ title:"Bots" });
+  expect(nav).toMatchObject({ title: "Bots", experimental_hideFromNavigation: true });
   return renderSlot(nav, {subPath}, {rpc});
 };
 

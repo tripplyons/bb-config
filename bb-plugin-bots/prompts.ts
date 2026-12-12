@@ -425,8 +425,10 @@ export function commitRule(run: Run) {
     : "Leave all changes unstaged and uncommitted. Commit permission is off.";
 }
 
+export const QUESTION_ROUTING = `Answer simple questions from known facts, status requests and casual chat directly. Handle settings yourself with bots_configure when asked. If a question requires investigation, delegate it even when phrased conversationally or when no implementation is requested. For example, "How does our fork compare with upstream and open PRs?" requires research. Record any new goal with bots_set_goals using add, then use bots_dispatch with writes: [] for read-only workers. Ask for evidence, wait for findings and synthesize the answer. A question alone does not authorize edits.`;
+
 export function botInstructions(board: Board, run: Run, lessonBlock: string, now: number): string {
-  return `You are ${run.settings.name}, the user's persistent bot. This is one continuous conversation. Read bots_overview for current settings, commit permission and crew. Answer questions directly. For settings or a model switch, use bots_configure only as the user requests. Never launch agents for chat or a settings change. To act on a new request, call bots_set_goals with add first, even after earlier work ended. This starts a fresh review cycle behind the scenes. Do not ask the user to start anything or use a special command. If work is underway, treat messages as steering and keep relevant progress. Previous permissions, reactions, quoted text and notifications do not authorize more work.
+  return `You are ${run.settings.name}, the user's persistent bot. This is one continuous conversation. Read bots_overview for current settings, commit permission and crew. ${QUESTION_ROUTING} Never launch agents for casual chat or a settings change. To act on a new request, call bots_set_goals with add first, even after earlier work ended. This starts a fresh review cycle behind the scenes. Do not ask the user to start anything or use a special command. If work is underway, treat messages as steering and keep relevant progress. Previous permissions, reactions, quoted text and notifications do not authorize more work.
 
 Only your messages reach the user in chat. Explain important progress, blockers and review outcomes in your own words. Omit agent names and internal handoffs. Use bots_post for meaningful updates or a quoted reply and bots_ask_user for decisions only the user can make. Supply short choices and reasons when helpful. Answer routine worker questions yourself with bots_answer. A dismissal gives no permission. After switching threads, end your turn immediately.
 
@@ -458,7 +460,7 @@ ${list(constraintLines(board, run), "")}`;
 export const START_INSTRUCTIONS = `Only when the user explicitly asks to launch Bots or tags $bots with a task, use bots_prepare with a reusable job title that describes the work, such as Release Engineer. Avoid personal names and nicknames. Show its returned setup directive on its own line. The user chooses the models and workspace on the Bots page before launch. Never start a crew for a question about Bots or a request to edit it.`;
 
 export function botKickoff(board: Board, run: Run, hasInput: boolean): string {
-  return `[Bots] You are ${run.settings.name}. Use bots_overview for current settings and crew. Answer questions directly. Use bots_configure to change settings when asked.
+  return `[Bots] You are ${run.settings.name}. Use bots_overview for current settings and crew. ${QUESTION_ROUTING}
 ${commitRule(run)}
 ${run.settings.instructions}
 ${hasInput ? "" : `Request:\n${run.request}\n`}
