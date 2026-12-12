@@ -183,7 +183,8 @@ svg[data-icon="Bot"] ~ p.truncate.text-sm.font-semibold {
   font-weight: 400;
 }
 
-/* Keep BB's shortcut row available until the Working header takes over. */
-body:has([data-working-new-thread]) [data-sidebar-navigation-item="__bb__/new-thread"] {
-  display: none;
+/* Rail renders a header button beside history controls. Top list wraps its own row. */
+[data-sidebar-header-slot] > [data-bb-plugin="navigation"] > button[aria-label^="New thread ("],
+[data-sidebar-navigation-item="__bb__/new-thread"] {
+  display: none !important;
 }
