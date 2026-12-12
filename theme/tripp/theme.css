@@ -188,3 +188,12 @@ svg[data-icon="Bot"] ~ p.truncate.text-sm.font-semibold {
 [data-sidebar-navigation-item="__bb__/new-thread"] {
   display: none !important;
 }
+
+/* When history moves to the title bar, collapse the row only if New thread stood alone. */
+[data-testid="app-sidebar-top-reserve-row"]:has(
+  > [data-sidebar-header-slot]:only-child
+  > [data-bb-plugin="navigation"]:only-child
+  > button[aria-label^="New thread ("]:only-child
+) {
+  display: none;
+}
