@@ -1,6 +1,6 @@
-# Antigravity auto-compaction
+# Auto-compact
 
-This plugin compacts idle `acp-antigravity` threads between turns because `agy acp` ignores `AGY_CLI_AUTO_COMPACT_OVERRIDE`. bb's built-in ACP provider runs the threads and reports quota usage.
+The plugin checks idle threads across all providers and models between turns. It uses bb's native compaction and skips threads without context usage data. Providers can compact earlier, including on models with smaller context windows.
 
 Set `autoCompactTokens` to the number of context tokens that triggers compaction. The default is `200000`. Set it to `0` to disable auto-compaction.
 

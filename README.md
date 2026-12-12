@@ -44,8 +44,8 @@ Then install the Antigravity CLI with `brew install --cask antigravity-cli` and 
 `plugins/plugins.json` installs each of these from its folder in this repo.
 
 - `bb-plugin-agent-memory/`: gives every bb thread persistent cross-session memory in `~/.agents/memory/`. It adds the memory rules and the start of `MEMORY.md` to each thread's instructions, and ships the `memory` skill. Agents outside bb do not get it.
-- `bb-plugin-antigravity/` auto-compacts idle `acp-antigravity` threads at `autoCompactTokens` (default `200000`). bb's built-in ACP provider runs the threads and reports quota usage.
 - `bb-plugin-auto-collapse-composer/`: keeps the message composer unfocused when you enter a thread, and collapses it when it is empty and unfocused.
+- `bb-plugin-auto-compact/` compacts idle threads across all models at `autoCompactTokens` (default `200000`).
 - `bb-plugin-auto-sidebar/`: replaces the sidebar thread list with automatic **Working**, **Active**, and **Archived** sections, with no manual folders.
 - `bb-plugin-blackboard/`: runs a planner thread that turns a request into acceptance criteria, dispatches worker threads in their own worktrees, applies their work to the checkout as patches, and has a fresh reviewer check each cycle. It keeps a shared board of facts, hints, and lessons.
 - `bb-plugin-thread-graph/`: draws every active thread as a force-directed graph.

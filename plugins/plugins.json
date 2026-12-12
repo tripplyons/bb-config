@@ -11,16 +11,16 @@
     "source": "path:/Users/tripp/projects/bb-config/bb-plugin-agent-memory",
     "enabled": true
   },
-  "antigravity": {
-    "source": "path:/Users/tripp/projects/bb-config/bb-plugin-antigravity",
-    "enabled": true
-  },
   "ask-user-question": {
     "source": "builtin:ask-user-question",
     "enabled": true
   },
   "auto-collapse-composer": {
     "source": "path:/Users/tripp/projects/bb-config/bb-plugin-auto-collapse-composer",
+    "enabled": true
+  },
+  "auto-compact": {
+    "source": "path:/Users/tripp/projects/bb-config/bb-plugin-auto-compact",
     "enabled": true
   },
   "auto-sidebar": {

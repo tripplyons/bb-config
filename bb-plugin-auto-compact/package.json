@@ -1,17 +1,17 @@
 {
-  "name": "bb-plugin-antigravity",
+  "name": "bb-plugin-auto-compact",
   "version": "0.2.0",
   "type": "module",
-  "description": "Auto-compacts idle Google Antigravity threads at a configurable token threshold.",
+  "description": "Auto-compacts idle threads across all models at a configurable token threshold.",
   "engines": {
     "bb": ">=0.51",
     "bbPluginSdk": ">=0.6.157"
   },
   "bb": {
-    "name": "Antigravity Auto-Compact",
-    "description": "Auto-compacts idle Google Antigravity threads at a configurable token threshold.",
+    "name": "Auto-Compact",
+    "description": "Auto-compacts idle threads across all models at a configurable token threshold.",
     "branding": {
-      "icon": "./icons/antigravity.svg"
+      "icon": "Minimize2"
     },
     "server": "./server.ts"
   },

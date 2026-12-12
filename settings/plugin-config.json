@@ -4,11 +4,11 @@
     "injectIndex": true,
     "childThreads": false
   },
-  "antigravity": {
-    "autoCompactTokens": 200000
-  },
   "ask-user-question": {
     "questionTimeout": "30 minutes"
+  },
+  "auto-compact": {
+    "autoCompactTokens": 200000
   },
   "bb--git": {
     "showGitChanges": true,

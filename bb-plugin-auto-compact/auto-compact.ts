@@ -1,23 +1,15 @@
-// Compacts idle Antigravity threads when their context usage reaches a
-// configurable token threshold.
-//
-// `agy acp` ignores `AGY_CLI_AUTO_COMPACT_OVERRIDE` (only the interactive CLI
-// store reads it), so this handler watches `thread.idle` for `acp-antigravity`
-// threads, reads live context usage from bb, and triggers bb's native
-// `/compact` operation between turns.
-
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
 export const DEFAULT_AUTO_COMPACT_TOKENS = 200_000;
 
-export function registerAutoCompact(bb: BbPluginApi, providerId: string): void {
+export function registerAutoCompact(bb: BbPluginApi): void {
   const settings = bb.settings.define({
     autoCompactTokens: {
       type: "number",
       label: "Auto-compact at tokens",
       description:
-        "Compact idle Antigravity threads when context usage reaches this many tokens. Set to 0 to disable.",
+        "Compact idle threads across all models when context usage reaches this many tokens. Set to 0 to disable.",
       experimental_schema: z.number().int().min(0),
       default: DEFAULT_AUTO_COMPACT_TOKENS,
     },
@@ -35,7 +27,6 @@ export function registerAutoCompact(bb: BbPluginApi, providerId: string): void {
   bb.events.on("thread.deleted", clearPending);
 
   bb.events.on("thread.idle", async ({ thread }) => {
-    if (thread.providerId !== providerId) return;
     if (awaitingCompactionIdle.delete(thread.id)) return;
     if (inFlight.has(thread.id)) return;
     if (

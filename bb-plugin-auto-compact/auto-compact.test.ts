@@ -1,8 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_AUTO_COMPACT_TOKENS } from "./auto-compact.js";
-import { PROVIDER_ID } from "./constants.js";
-import antigravity from "./server.js";
+import autoCompact from "./server.js";
 
 type Thread = Awaited<ReturnType<BbPluginApi["sdk"]["threads"]["get"]>>;
 type EventHandler = (event: { thread: Thread }) => unknown;
@@ -27,7 +26,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     parentThreadId: null,
     pinnedAt: null,
     projectId: "proj_1",
-    providerId: PROVIDER_ID,
+    providerId: "codex",
     queuedMessageCount: 0,
     runtime: { displayStatus: "idle", failure: null },
     sectionId: null,
@@ -73,7 +72,7 @@ function createHarness(initialTokens = DEFAULT_AUTO_COMPACT_TOKENS) {
     log,
   } as unknown as BbPluginApi;
 
-  antigravity(bb);
+  autoCompact(bb);
 
   const emit = async (name: string, thread: Thread) => {
     for (const handler of listeners.get(name) ?? []) {
@@ -101,15 +100,18 @@ function createHarness(initialTokens = DEFAULT_AUTO_COMPACT_TOKENS) {
 }
 
 describe("registerAutoCompact", () => {
-  it("compacts an idle acp-antigravity thread at or above 200,000 tokens", async () => {
-    const h = createHarness();
-    h.setUsedTokens(200_000);
+  it.each(["acp-antigravity", "codex", "custom-provider"])(
+    "compacts idle %s threads at 200,000 tokens",
+    async (providerId) => {
+      const h = createHarness();
+      h.setUsedTokens(200_000);
 
-    await h.emit("thread.idle", makeThread());
+      await h.emit("thread.idle", makeThread({ providerId }));
 
-    expect(h.compact).toHaveBeenCalledTimes(1);
-    expect(h.compact).toHaveBeenCalledWith({ threadId: "thr_1" });
-  });
+      expect(h.compact).toHaveBeenCalledTimes(1);
+      expect(h.compact).toHaveBeenCalledWith({ threadId: "thr_1" });
+    },
+  );
 
   it("skips threads below the threshold or without usage data", async () => {
     const h = createHarness();
@@ -122,11 +124,10 @@ describe("registerAutoCompact", () => {
     expect(h.compact).not.toHaveBeenCalled();
   });
 
-  it("ignores other providers, archived/deleted threads, queued messages, and active background agents", async () => {
+  it("ignores archived/deleted threads, queued messages, and active background agents", async () => {
     const h = createHarness();
     h.setUsedTokens(250_000);
 
-    await h.emit("thread.idle", makeThread({ providerId: "codex" }));
     await h.emit("thread.idle", makeThread({ archivedAt: 10 }));
     await h.emit("thread.idle", makeThread({ deletedAt: 10 }));
     await h.emit("thread.idle", makeThread({ queuedMessageCount: 1 }));
