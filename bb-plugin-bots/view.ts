@@ -101,7 +101,7 @@ export function registerView(rt: Runtime): void {
       return bots.map(r => {
         const archivedAt = archived.get(r.botId) ?? null;
         const last = board.lastChatMessage(r.botId);
-        const questions = archivedAt !== null || r.status !== "running" ? [] :
+        const questions = archivedAt !== null || (r.status !== "running" && r.status !== "complete") ? [] :
           board.listNodes(r.id, "question", { statuses: ["open"] }).filter(q => q.data.audience === "user");
         return {
           id: r.botId, name: r.settings.name, checkout: r.settings.checkout, threadId: r.botThreadId!,

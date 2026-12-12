@@ -506,6 +506,7 @@ describe("the Bots page", () => {
       await t.idle(bot, line.trim());
     };
     await check("thr_2","thr_3","Build with npm run build.\n");
+    expect(isError(await t.call("bots_ask_user", { question: "Finished worker?" }, "thr_2"))).toBe(true);
     await ask("What changed?");
     await t.idle(bot, "I documented the build.");
     expect(t.spawns).toHaveLength(3);
@@ -522,6 +523,38 @@ describe("the Bots page", () => {
     expect(state.timeline.items.filter(n => n.origin === "user").map(n => n.summary)).toEqual(["What changed?", "Document the test command too.", "Use npm."]);
     expect(t.spawns).toHaveLength(5);
     expect(readFileSync(join(t.checkout, "notes.txt"), "utf8")).toContain("Build with npm run build.\nTest with npm test.");
+  });
+
+  it("delivers decisions to the current bot after completion without restarting work", async () => {
+    const t = await setup();
+    const bot = await startRun(t, { goals: ["Check notes"] });
+    await t.call("bots_request_review", {}, bot);
+    await t.call("bots_begin", {}, "thr_2");
+    await t.call("bots_submit_review", { status: "complete", feedback: "Checked notes",
+      checks: [{ verdict: "pass", kind: "content", evidence: "Notes exist" }] }, "thr_2");
+    expect(isError(await t.call("bots_finish_run", { status: "complete", summary: "Done" }, bot))).toBe(false);
+    await t.idle(bot, "Done");
+    const ask = (thread: string) => t.call("bots_ask_user", { question: "Which color?" }, thread);
+    expect(isError(await ask("thr_2"))).toBe(true);
+    expect(isError(await ask(bot))).toBe(false);
+    const q = (await room(t)).board.nodes.find(n => n.kind === "question")!;
+    expect(q).toMatchObject({ status: "open", data: { audience: "user" } });
+    expect(await rpc(t, "bots", {})).toMatchObject([{ needs: 1 }]);
+    const answers = [{ questionId: q.id, revision: 1, answer: "Blue" }];
+    expect(await rpc(t, "answer", { runId: "r1", answers })).toEqual({ sent: [q.id], errors: [] });
+    expect(t.sends.at(-1)?.threadId).toBe(bot);
+    expect(t.sends.at(-1)?.input[0]?.text).toContain("A: Blue");
+    expect((await room(t)).board.nodes).toContainEqual(expect.objectContaining({ id: q.id, status: "answered" }));
+
+    expect(isError(await ask(bot))).toBe(false);
+    const chat = (await room(t)).board.nodes.find(n => n.kind === "question" && n.status === "open")!;
+    await rpc(t, "say", { botId: "c1", request: message("Green"), seenQuestions: { [chat.id]: 1 } });
+    const before = t.sends.length;
+    expect(isError(await t.call("bots_answer", { questionId: chat.id, answer: "Green", fromUser: true }, bot))).toBe(false);
+    expect(t.sends).toHaveLength(before);
+    expect(await rpc(t, "bots", {})).toMatchObject([{ needs: 0 }]);
+    expect((await room(t)).board.run).toMatchObject({ id: "r1", status: "complete" });
+    expect(t.spawns).toHaveLength(2);
   });
 
   it("moves a bot safely, keeps workers and decisions, denies the old thread and routes replies to the new one", async () => {
@@ -542,6 +575,7 @@ describe("the Bots page", () => {
     expect(t.spawns[2]?.prompt).toContain("Red or blue?");
     expect((await t.configure(bot)).tools).toEqual([]);
     expect(isError(await t.call("bots_configure", { allowCommit: true }, bot))).toBe(true);
+    expect(isError(await t.call("bots_ask_user", { question: "Old thread?" }, bot))).toBe(true);
     t.threadStates.set("thr_2", { hasPendingInteraction: true });
     const state = await room(t);
     expect(state.board.run.settings.workers[0]).toMatchObject(changes.bot);

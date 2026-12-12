@@ -11,7 +11,7 @@ import type { Runtime } from "./runtime.js";
 export interface RolesApi {
   roleFromDb(threadId: string): Role | null;
   roleFromMetadata(threadId: string, raw: unknown): Role | null;
-  requireBot(threadId: string, opts?: { finished?: boolean }): Promise<Run>;
+  requireBot(threadId: string, opts?: { finished?: boolean; completed?: boolean }): Promise<Run>;
   requireWorker(threadId: string): Promise<{ run: Run; intent: BoardNode }>;
   requireMember(threadId: string): Promise<Role>;
 }
@@ -88,7 +88,7 @@ export function createRoles(rt: Runtime): RolesApi {
    * because the bot may still be mid-turn when the user cancels; only
    * tools for a finished run (cleanup, lessons) pass `finished`.
    */
-  async function requireBot(threadId: string, opts: { finished?: boolean } = {}): Promise<Run> {
+  async function requireBot(threadId: string, opts: { finished?: boolean; completed?: boolean } = {}): Promise<Run> {
     const role = await resolveRole(threadId);
     if (role?.role !== "bot") throw new BoardError("only the bot thread can use this tool");
     const run = board.requireRun(role.run.id);
@@ -98,7 +98,7 @@ export function createRoles(rt: Runtime): RolesApi {
     if (board.isArchived(run.botId)) {
       throw new BoardError("This bot is archived. Restore it before continuing.");
     }
-    if (run.status !== "running" && !opts.finished) {
+    if (run.status !== "running" && !opts.finished && !(opts.completed && run.status === "complete")) {
       throw new BoardError(`run ${run.id} ${run.status === "canceled" ? "was canceled by the user" : "has ended"}. Stop planning and end your turn.`);
     }
     return run;

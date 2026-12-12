@@ -293,8 +293,13 @@ describe("bot conversations", () => {
     slot.lifecycle.unmount();
   });
 
-  it("keeps decisions across reloads, invalidates only changed drafts, and sends selected answers together", async () => {
+  it.each(["running", "complete"] as const)("keeps drafts across reloads and sends selected answers together when the run is %s", async status => {
     const state = conversation();
+    state.board.run.status = status;
+    if (status === "complete") {
+      state.board.nodes = [];
+      state.threads = [{id:"thr_1",status:"idle",pending:false}];
+    }
     const q = (id: number, title: string) => node("question", title, {id, data:{
       audience:"user", title, choices:[{label:"First"},{label:"Second"}], revision:1,
     }});

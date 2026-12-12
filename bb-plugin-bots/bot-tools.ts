@@ -262,7 +262,7 @@ export function registerBotTools(rt: Runtime): void {
       fromUser: z.boolean().optional().describe("True when the answer is the user's own words or decision."),
     }),
     async execute(params, ctx) {
-      const run = await rt.requireBot(ctx.threadId);
+      const run = await rt.requireBot(ctx.threadId, { completed: true });
       const q = board.requireNode(params.questionId, run.id, "question");
       if (!q.data.intentId) {
         // The bot has already received this answer. Bind it to the exact
@@ -273,7 +273,7 @@ export function registerBotTools(rt: Runtime): void {
           const questions = post?.data.questions as Record<string, number> | undefined;
           if (!params.fromUser || !post || post.summary !== params.answer || current.status !== "open" ||
               current.data.audience !== "user" || !questions?.[q.id] || questions[q.id] !== current.data.revision ||
-              board.runForBot(ctx.threadId)?.id !== run.id || board.requireRun(run.id).status !== "running") {
+              board.runForBot(ctx.threadId)?.id !== run.id || board.requireRun(run.id).status !== run.status) {
             throw new BoardError("Use the user's exact reply to this open question. Otherwise wait for their decision.");
           }
           board.updateNode(q.id, { status: "answered", data: {

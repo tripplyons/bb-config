@@ -13,7 +13,8 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
   return rt.withRunLock(runId, async () => {
     const run = board.requireRun(runId);
     if (board.isArchived(run.botId)) throw new BoardError("Restore this archived bot before answering.");
-    if (run.status !== "running") throw new BoardError("These questions have closed.");
+    const completed = run.status === "complete" && board.currentRun(run.botId)?.id === run.id;
+    if (!completed && run.status !== "running") throw new BoardError("These questions have closed.");
     const groups = new Map<string, Array<{ q: BoardNode; worker: BoardNode | null; answer: string | null }>>();
     const seen = new Set<number>();
     for (const { questionId, answer, revision } of answers) {
@@ -24,6 +25,7 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
       seen.add(q.id);
       if (by === "bot" && q.data.audience === "user") throw new BoardError("Wait for the user to decide. Relay their explicit answer with fromUser.");
       const worker = q.data.intentId ? board.requireNode(Number(q.data.intentId), runId, "intent") : null;
+      if (completed && (worker || q.origin !== "bot" || q.data.audience !== "user")) throw new BoardError("These questions have closed.");
       if (worker && (worker.status !== "waiting" || worker.data.questionId !== q.id)) throw new BoardError("That worker is no longer waiting.");
       const to = worker ? worker.threadId : run.botThreadId;
       if (!to) throw new BoardError("The recipient has no thread.");
@@ -35,7 +37,7 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
     const sent: number[] = [];
     const errors: string[] = [];
     for (const [threadId, batch] of groups) {
-      if (board.requireRun(runId).status !== "running") {
+      if (board.requireRun(runId).status !== run.status) {
         errors.push("Work stopped before all answers were sent.");
         break;
       }
@@ -43,7 +45,8 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
         ? `The user dismissed #${q.id} (${q.summary}). No approval was given. Do not take the proposed action.`
         : `The ${by} answered your question #${q.id}.\nQ: ${q.summary}\nA: ${answer}`).join("\n\n");
       try {
-        await rt.sendText(threadId, `[Bots] ${body}\n\nContinue any unblocked work.`);
+        const next = completed ? "The run is complete. Stay in this conversation." : "Continue any unblocked work.";
+        await rt.sendText(threadId, `[Bots] ${body}\n\n${next}`);
       } catch (error) {
         errors.push(`Could not send #${batch.map(b => b.q.id).join(", #")}. ${message(error)}`);
         continue;

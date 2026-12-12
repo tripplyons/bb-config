@@ -127,10 +127,11 @@ export function registerWorkerTools(rt: Runtime): void {
       const role = await rt.requireMember(ctx.threadId);
       if (role.role === "reviewer") throw new BoardError("Reviewers submit findings through bots_submit_review.");
       const worker = role.role === "worker" ? role.intent : null;
-      const run = worker ? role.run : await rt.requireBot(ctx.threadId);
+      const run = worker ? (await rt.requireWorker(ctx.threadId)).run : await rt.requireBot(ctx.threadId, { completed: true });
       const data = { choices: params.choices ?? [], title: params.title ?? null, audience: "user" };
       if (params.replace) {
         return rt.withRunLock(run.id, async () => {
+          if (!worker && board.runForBot(ctx.threadId)?.id !== run.id) throw new BoardError("The conversation changed.");
           const q = board.requireNode(params.replace!, run.id, "question");
           if (q.status !== "open" || q.data.audience !== "user" || (q.data.intentId ?? null) !== (worker?.id ?? null)) throw new BoardError("Only update your own open user question.");
           board.updateNode(q.id, { summary: question, detail: params.context ?? null, data: { ...data, revision: Number(q.data.revision) + 1 } });
