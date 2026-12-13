@@ -1,5 +1,5 @@
-import { Markdown, useRpc } from "@get-bb/plugin-sdk/app";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Markdown, useRpc, useSdk, type MarkdownProps } from "@get-bb/plugin-sdk/app";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { rpcContract, type NodeView, type Room, type Timeline } from "./rpc";
 import { Decision } from "./questions";
 import { Button, Problem, ThreadLink, errorText, remember, stored } from "./ui";
@@ -23,6 +23,28 @@ function Bubble({ name, time, self, children, actions, reference }: {
       {actions}
     </div>
   </article>;
+}
+
+function MessageMarkdown({ content, threadId }: { content: string; threadId: string | null }) {
+  const sdk = useSdk();
+  const [location, setLocation] = useState<{ threadId: string; document: MarkdownProps["experimental_document"] }>();
+  const source = content.includes("![") ? threadId : null;
+  useEffect(() => {
+    if (!source) return;
+    let active = true;
+    void sdk.threads.storageLocation({ threadId: source }).then(({ hostId, storageRootPath }) => {
+      // A host document confines images to this thread and leaves links alone.
+      // Messages have no file, so anchor relative paths at the storage root.
+      if (active) setLocation({ threadId: source, document: {
+        threadId: null, rootPath: storageRootPath,
+        target: { kind: "host", hostId, path: `${storageRootPath}/message.md` },
+      } });
+    }).catch(() => {
+      // Deleted threads can still show the original Markdown.
+    });
+    return () => { active = false; };
+  }, [sdk, source]);
+  return <Markdown content={content} experimental_document={location && location.threadId === source ? location.document : undefined}/>;
 }
 
 function Post({ botId, n, author, reply, quote }: {
@@ -62,7 +84,7 @@ function Post({ botId, n, author, reply, quote }: {
       target?.focus({ preventScroll: true });
       target?.scrollIntoView?.({ block: "center" });
     }}>↩ {author(quote)} · {quote.summary}</button>}
-    <div className="bots-bubble"><Markdown content={n.summary}/></div>
+    <div className="bots-bubble"><MessageMarkdown content={n.summary} threadId={n.threadId}/></div>
     {versions && <details className="bots-edits"><summary>Edited</summary>
       {versions.map((text, i) => <p key={i}>{text}</p>)}
     </details>}
@@ -129,7 +151,7 @@ export function Feed({ room, quote, choose }: {
   if (run.summary && run.finishedAt && !posts.some(p => p.createdAt >= run.finishedAt! && (p.data.final || p.summary === run.summary))
       && (!start.before || (nodes[0]?.createdAt ?? 0) <= run.finishedAt)) {
     messages.push({ id: -1, at: run.finishedAt, by: `bot:${run.botThreadId ?? ""}`, body: <Bubble name={room.name} time={run.finishedAt}>
-      <div className="bots-bubble"><Markdown content={run.summary}/></div>
+      <div className="bots-bubble"><MessageMarkdown content={run.summary} threadId={run.botThreadId}/></div>
     </Bubble> });
   }
   messages.sort((a,b) => a.at - b.at || a.id - b.id);

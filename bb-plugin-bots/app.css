@@ -369,8 +369,8 @@
   position: absolute;
   top: .35rem;
   left: .35rem;
-  width: .42rem;
-  height: .42rem;
+  width: .65rem;
+  height: .65rem;
   border-radius: 50%;
   background: var(--primary);
 }

@@ -1,8 +1,18 @@
 // @vitest-environment jsdom
+import type { MarkdownProps } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, waitFor } from "@testing-library/react";
 import type { BoardView, NodeView, Room } from "./rpc";
+
+const markdown = vi.hoisted(() => vi.fn<(props: MarkdownProps) => void>());
+vi.mock(import("@get-bb/plugin-sdk/app"), async importOriginal => {
+  const sdk = await importOriginal();
+  return { ...sdk, Markdown(props: MarkdownProps) {
+    markdown(props);
+    return <sdk.Markdown {...props}/>;
+  } };
+});
 
 const now = Date.now();
 let nextId = 0;
@@ -250,6 +260,33 @@ describe("bot conversations", () => {
       composer:{environment:{type:"host",hostId:"host_1"}, input:[{text:"Fix the build"}]}});
     await waitFor(() => expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({path:"chat",options:{subPath:"c1",replace:true}}));
     slot.lifecycle.unmount();
+  });
+
+  it("routes saved screenshots through the posting thread's storage after a thread switch", async () => {
+    const state = conversation();
+    const threadId = "thr_peadyb7e7y";
+    const root = `/Users/tripp/.bb/thread-storage/${threadId}`;
+    const content = `![Updated Bots sidebar with larger unread indicator](<${root}/sidebar.png>)`;
+    state.timeline.items.push(node("post", content, { threadId, id: 41 }));
+    const storageLocation = vi.fn().mockResolvedValue({ hostId: "host_1", storageRootPath: root });
+    // The SDK test renderer prints the source. Inspect the routing props it receives.
+    markdown.mockClear();
+    const app = await loadPluginApp(() => import("./app"));
+    const slot = renderSlot(app.navPanels.find(p => p.path === "chat")!, {subPath:"c1"}, {
+      rpc: { room: () => state }, sdk: { threads: { storageLocation } },
+    });
+    try {
+      await slot.findByText(content);
+      await waitFor(() => expect(markdown.mock.calls.map(([props]) => props)).toContainEqual({
+        content, experimental_document: {
+          threadId: null, rootPath: root, target: { kind: "host", hostId: "host_1", path: `${root}/message.md` },
+        },
+      }));
+      expect(storageLocation).toHaveBeenCalledExactlyOnceWith({ threadId });
+      expect(slot.getByText("Fixed in the patch")).toBeTruthy();
+    } finally {
+      slot.lifecycle.unmount();
+    }
   });
 
   it("quotes the lead and routes the reply and a settings edit to the active bot", async () => {
