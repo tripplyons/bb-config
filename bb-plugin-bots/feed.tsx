@@ -109,6 +109,11 @@ export function Feed({ room, quote, choose }: {
   const previousHeight = useRef<number | undefined>(undefined);
   const feed = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const lastTop = useRef(0);
+  const align = (panel: HTMLDivElement) => {
+    panel.scrollTop = panel.scrollHeight;
+    lastTop.current = panel.scrollTop;
+  };
   const [below, setBelow] = useState(false);
   const marker = `seen.${run.botId}`;
   const earlier = async () => {
@@ -157,13 +162,15 @@ export function Feed({ room, quote, choose }: {
   messages.sort((a,b) => a.at - b.at || a.id - b.id);
   const unread = seen ? messages.find(m => m.at > seen && m.at <= opened)?.id : undefined;
   const latest = messages.at(-1)?.at ?? run.createdAt;
+  const reopen = useRef<() => void>(() => {});
   const bottom = () => {
     const panel = feed.current;
-    if (panel) panel.scrollTop = panel.scrollHeight;
+    if (panel) align(panel);
     pinned.current = true;
     setBelow(false);
     markSeen(marker, latest);
   };
+  useLayoutEffect(() => { reopen.current = bottom; });
   useLayoutEffect(() => {
     if (pinned.current) bottom();
     else setBelow(true);
@@ -172,18 +179,41 @@ export function Feed({ room, quote, choose }: {
     const panel = feed.current;
     if (panel && previousHeight.current != null) {
       panel.scrollTop += panel.scrollHeight - previousHeight.current;
+      lastTop.current = panel.scrollTop;
       previousHeight.current = undefined;
     }
   }, [older]);
   useLayoutEffect(() => {
     const panel = feed.current;
-    if (!panel || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => {
-      if (pinned.current) panel.scrollTop = panel.scrollHeight;
-    });
-    observer.observe(panel);
-    if (panel.firstElementChild) observer.observe(panel.firstElementChild);
-    return () => observer.disconnect();
+    if (!panel) return;
+    // A cached panel can become visible again without mounting or changing messages.
+    let hidden = false;
+    const follow = () => {
+      if (!panel.clientHeight) {
+        hidden = true;
+        return;
+      }
+      if (hidden) {
+        hidden = false;
+        reopen.current();
+      } else if (pinned.current) align(panel);
+    };
+    const resize = typeof ResizeObserver !== "undefined" ? new ResizeObserver(follow) : undefined;
+    resize?.observe(panel);
+    if (panel.firstElementChild) resize?.observe(panel.firstElementChild);
+    const visibility = typeof IntersectionObserver !== "undefined" ? new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) hidden = true;
+        else follow();
+      }
+    }) : undefined;
+    visibility?.observe(panel);
+    const frame = requestAnimationFrame(follow);
+    return () => {
+      cancelAnimationFrame(frame);
+      resize?.disconnect();
+      visibility?.disconnect();
+    };
   }, []);
   const last = posts.at(-1);
   const day = (at: number) => new Date(at).toLocaleDateString([], {weekday:"long", month:"short", day:"numeric"});
@@ -194,7 +224,10 @@ export function Feed({ room, quote, choose }: {
   return <div className="bots-feed-container">
     <div className="bots-feed" role="log" aria-label={`Conversation with ${room.name}`} ref={feed} onScroll={e => {
       const panel = e.currentTarget;
-      pinned.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 44;
+      // A scroll event from align can arrive after content grows, before resize.
+      if (!panel.clientHeight || (pinned.current && panel.scrollTop === lastTop.current)) return;
+      lastTop.current = panel.scrollTop;
+      pinned.current = panel.scrollHeight - panel.scrollTop - panel.clientHeight <= 1;
       if (pinned.current) {
         markSeen(marker, latest);
         setBelow(false);

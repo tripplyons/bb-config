@@ -2,7 +2,7 @@
 import type { MarkdownProps } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, waitFor } from "@testing-library/react";
+import { act, fireEvent, waitFor } from "@testing-library/react";
 import type { BoardView, NodeView, Room } from "./rpc";
 
 const markdown = vi.hoisted(() => vi.fn<(props: MarkdownProps) => void>());
@@ -394,6 +394,47 @@ describe("bot conversations", () => {
     slot.lifecycle.unmount();
   });
 
+  it("follows delayed layout and a reopened panel but respects scrollback", async () => {
+    let resize!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: () => void) {}
+      observe(target: Element) {
+        if (target.matches(".bots-stream")) resize = this.callback;
+      }
+      disconnect() {}
+      unobserve() {}
+    });
+    try {
+      const slot = await page("c1", { room: () => conversation() });
+      const log = await slot.findByRole("log");
+      let height = 800, viewport = 300, top = 0;
+      Object.defineProperties(log, {
+        scrollHeight: { get: () => height },
+        clientHeight: { get: () => viewport },
+        scrollTop: { get: () => top, set: value => { top = Math.min(value, height - viewport); } },
+      });
+      act(resize);
+      expect(top).toBe(500);
+      height += 200;
+      fireEvent.scroll(log);
+      act(resize);
+      expect(top).toBe(700);
+      top -= 20;
+      fireEvent.scroll(log);
+      height += 100;
+      act(resize);
+      expect(top).toBe(680);
+      viewport = 0;
+      act(resize);
+      viewport = 250;
+      act(resize);
+      expect(top).toBe(850);
+      slot.lifecycle.unmount();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("loads older messages inline and leaves the current composer in place", async () => {
     const state = conversation();
     state.timeline.before = 5;
@@ -403,8 +444,16 @@ describe("bot conversations", () => {
     const input = await slot.findByTestId("bb-follow-up-composer-input");
     expect(input.closest("[data-follow-up-composer]")).toBeTruthy();
     fireEvent.change(input,{target:{value:"Draft"}});
+    const log = slot.getByRole("log");
+    Object.defineProperties(log, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => log.textContent?.includes("Earlier request") ? 1000 : 800 },
+    });
+    log.scrollTop = 10;
+    fireEvent.scroll(log);
     fireEvent.click(slot.getByText("Earlier messages"));
     await slot.findByText("Earlier request");
+    expect(log.scrollTop).toBe(210);
     expect(slot.getByText("Fixed in the patch")).toBeTruthy();
     expect(slot.getByDisplayValue("Draft")).toBe(input);
     expect(earlier).toHaveBeenCalledWith({botId:"c1",before:5});

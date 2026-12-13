@@ -59,7 +59,7 @@ Bots and Auto Sidebar import [the thread list](shared/auto-sidebar/thread-list.t
   - `experiments.json`: experiment toggles.
   - `ui.json`: UI preferences that differ from the defaults, such as sidebar layout.
   - `keyboard.json`: keyboard shortcut overrides. An empty list means bb's default shortcuts.
-  - `instructions.md`: custom instructions bb adds for every agent. It is empty, because the memory rules come from `bb-plugin-agent-memory/`.
+  - `instructions.md`: bb gives these instructions to every agent. Only Antigravity is asked to check long jobs at least every five minutes while keeping the command running. Memory rules come from `bb-plugin-agent-memory/`.
   - `plugin-config.json`: each plugin's own settings, such as notification levels, workflow limits, and provider options.
   - `keep-awake.json`: whether Keep Awake stops hosts from sleeping, and which hosts.
   - `concurrency.json`: the overall thread limit (`null` means unlimited) and per-host overrides keyed by host id. A host not listed uses the automatic limit, one thread per processor.
