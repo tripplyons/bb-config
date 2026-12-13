@@ -333,9 +333,9 @@
   align-items: center;
   justify-content: center;
   container-type: inline-size;
-  gap: 4%;
+  gap: .25rem;
   width: 100%;
-  aspect-ratio: 1;
+  padding-block: .25rem;
   min-height: 0;
   overflow: hidden;
   border-radius: .45rem;
@@ -358,7 +358,7 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   height: 2lh;
-  font-size: min(12.4cqi, .9375rem);
+  font-size: min(13.6cqi, 1.03125rem);
   overflow: hidden;
   overflow-wrap: anywhere;
   width: 94%;
@@ -373,7 +373,4 @@
   height: .42rem;
   border-radius: 50%;
   background: var(--primary);
-}
-@container (width < 74px) {
-  .bots-tile > .bots-avatar { width: 32%; height: 32%; }
 }

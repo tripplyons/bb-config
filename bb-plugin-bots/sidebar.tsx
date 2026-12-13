@@ -86,7 +86,7 @@ function Tile({ card, current, onNavigate, dragging, target, setDragging, setTar
       nav.toPluginPanel(chat, { subPath: card.id });
       onNavigate();
     }}>
-    <Avatar name={card.name} size="37%"/>
+    <Avatar name={card.name} size="82cqi"/>
     <span className="bots-tile-name">{card.name}</span>
     {state && <span className="bots-tile-state" aria-hidden="true"><Status indicator={state} size="compact"/></span>}
     {unread && <span className="bots-tile-unread" aria-hidden="true"/>}
