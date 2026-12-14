@@ -262,6 +262,100 @@ describe("bot conversations", () => {
     slot.lifecycle.unmount();
   });
 
+  it("passes inline-vis to BB only in assistant messages with their original thread", async () => {
+    const state = conversation();
+    const threadId = "thr_old";
+    const fence = '```inline-vis\n<div>Score</div>\n```';
+    const workspace = '::inline-vis{file="demo.html"}';
+    const storage = '::inline-vis{source="thread-storage" file="reports/result.html"}';
+    const mixed = ['![shot](shot.png)', workspace, '```text\n' + storage + '\n```'].join('\n\n');
+    const summary = storage + '\n\n::inline-vis{source="workspace" file="notes.md"}';
+    Object.assign(state.board.run, { summary, finishedAt: now + 1 });
+    state.timeline.items.push(
+      node("post", fence, { threadId, id: 41 }),
+      node("post", mixed, { threadId, id: 42 }),
+      node("post", workspace, { threadId, id: 43, origin: "user" }),
+      node("post", storage, { id: 44 }),
+    );
+    markdown.mockClear();
+    const app = await loadPluginApp(() => import("./app"));
+    const slot = renderSlot(app.navPanels.find(p => p.path === "chat")!, { subPath: "c1" }, {
+      rpc: { room: () => state }, sdk: { threads: { storageLocation: async () => ({ hostId: "host_1", storageRootPath: "/storage" }) } },
+    });
+    try {
+      const context = (id: string, source = threadId) => ({ id, threadId: source, turnId: null, projectId: null });
+      await waitFor(() => expect(markdown.mock.calls.map(([props]) => props)).toEqual(expect.arrayContaining([
+        { content: fence, experimental_message: context("bots-post-41") },
+        { content: mixed, experimental_message: context("bots-post-42"), experimental_document: expect.objectContaining({ rootPath: "/storage" }) },
+        { content: summary, experimental_message: context("bots-summary-r1", "thr_1") },
+        { content: workspace, experimental_message: undefined },
+        { content: storage, experimental_message: undefined },
+      ])));
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
+  it("routes Game Dev image pairs to a completed worker and previews only previously viewed temporary links", async () => {
+    const state = conversation();
+    const threadId = "thr_ueh93bii5a";
+    const storage = `/Users/tripp/.bb/thread-storage/${threadId}`;
+    const root = "/Users/tripp/.bb/plugins/environment-git-worktree/host-data/worktrees/thr_ahtpgcvwx9-1/games";
+    const assets = `${root}/stormfall/assets`;
+    state.board.nodes.push(node("intent", "Generate textures", {
+      status: "done", threadId: "thr_ahtpgcvwx9", data: { begun: true, worktreePath: root },
+    }));
+    const first = `Simulation tests run without a window. I’ve also required hidden rendering for screenshot tests and started adding a reusable capture command.\n\nThe first two Seedream assets are ready.\n\n**Boss**\n\n![Stormfall boss](${assets}/boss.png)\n\n**Arena background**\n\n![Stormfall sky](${assets}/sky.png)`;
+    const second = `The player and platform textures are ready. I’m checking their transparent edges before showing them in gameplay.\n\n**Player**\n\n![Stormfall player](${assets}/hero.png)\n\n**Platform**\n\n![Stormfall platform](${assets}/platform.png)`;
+    const preview = "I’ve embedded the [four-asset preview](/private/tmp/stormfall-art.jpg) directly in chat.";
+    const outside = `![outside](${root}-other/secret.png)\n\n![temporary](/private/tmp/stormfall-art.jpg)`;
+    const local = "![screenshot](shot.png)";
+    const worker = `![player](<${assets}/hero.png>)`;
+    for (const [i, summary] of [first, second, preview, outside, "[other](/private/tmp/other.png)", `${worker}\n\n${local}`].entries()) {
+      state.timeline.items.push(node("post", summary, { threadId, id: 41 + i, imageRoots: [root] }));
+    }
+    const checkout = "/Users/tripp/projects/games";
+    const recoveredImages = ["boss", "sky", "hero", "platform"].map(name => ({
+      source: `${assets}/${name}.png`, root: checkout, path: `${checkout}/stormfall/assets/${name}.png`,
+    }));
+    for (const [index, summary] of [first, second].entries()) {
+      state.timeline.items.push(node("post", summary, { threadId, id: [603, 610][index]!, imageRoots: [root], recoveredImages }));
+    }
+    const storageLocation = vi.fn().mockResolvedValue({ hostId: "host_1", storageRootPath: storage });
+    const list = vi.fn().mockResolvedValue([
+      { createdAt: now - 1, type: "item/completed", data: { item: { type: "imageView", path: "/private/tmp/stormfall-art.jpg" } } },
+    ]).mockResolvedValueOnce([
+      ...Array.from({length: 100}, (_, i) => ({ seq: 200 - i, createdAt: now + 1,
+        data: { item: { type: "imageView", path: "/private/tmp/stormfall-art.jpg" } } })),
+
+
+    ]);
+    markdown.mockClear();
+    const app = await loadPluginApp(() => import("./app"));
+    const slot = renderSlot(app.navPanels.find(p => p.path === "chat")!, { subPath: "c1" }, {
+      rpc: { room: () => state }, sdk: { threads: { storageLocation, events: { list } } },
+    });
+    try {
+      const routed = (content: string, rootPath: string) => expect.objectContaining({
+        content, experimental_document: {
+          threadId: null, rootPath, target: { kind: "host", hostId: "host_1", path: `${rootPath}/message.md` },
+        },
+      });
+      await waitFor(() => expect(markdown.mock.calls.map(([props]) => props)).toEqual(expect.arrayContaining([
+        ...recoveredImages.map(({ path }, i) => routed(`![Stormfall ${["boss", "sky", "player", "platform"][i]}](<${path}>)`, checkout)),
+        routed(first, root), routed(second, root), routed(outside, storage), expect.objectContaining({ content: preview }),
+        routed("![Image preview](/private/tmp/stormfall-art.jpg)", "/private/tmp"),
+        routed(worker, root), routed(`\n\n${local}`, storage),
+      ])));
+      expect(list).toHaveBeenCalledWith({ threadId, beforeSeq: 101, types: ["item/completed"], order: "desc", limit: "100" });
+      expect(storageLocation).toHaveBeenCalledTimes(7);
+      expect(markdown.mock.calls.some(([p]) => p.experimental_document?.rootPath === "/private/tmp" &&
+        p.content !== "![Image preview](/private/tmp/stormfall-art.jpg)")).toBe(false);
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it("routes saved screenshots through the posting thread's storage after a thread switch", async () => {
     const state = conversation();
     const threadId = "thr_peadyb7e7y";
@@ -278,7 +372,8 @@ describe("bot conversations", () => {
     try {
       await slot.findByText(content);
       await waitFor(() => expect(markdown.mock.calls.map(([props]) => props)).toContainEqual({
-        content, experimental_document: {
+        content, experimental_message: { id: "bots-post-41", threadId, turnId: null, projectId: null },
+        experimental_document: {
           threadId: null, rootPath: root, target: { kind: "host", hostId: "host_1", path: `${root}/message.md` },
         },
       }));

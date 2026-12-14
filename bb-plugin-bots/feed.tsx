@@ -1,4 +1,4 @@
-import { Markdown, useRpc, useSdk, type MarkdownProps } from "@get-bb/plugin-sdk/app";
+import { Markdown, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { rpcContract, type NodeView, type Room, type Timeline } from "./rpc";
 import { Decision } from "./questions";
@@ -25,26 +25,102 @@ function Bubble({ name, time, self, children, actions, reference }: {
   </article>;
 }
 
-function MessageMarkdown({ content, threadId }: { content: string; threadId: string | null }) {
+// BB allows one root per host document. Keep a single Markdown document
+// whenever possible, splitting standalone images only for mixed roots.
+function imageDocuments(content: string, storage: string, worktrees: string[], recovered: NodeView["recoveredImages"]) {
+  const images = [...content.matchAll(/!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s)]+))[^)\n]*\)/g)].map(match => {
+    const path = match[1] ?? match[2]!;
+    const root = worktrees.find(dir => path.startsWith(dir + "/")) ?? storage;
+    const replacement = recovered?.find(image => image.source === path);
+    return { replacement, root, index: match.index, text: match[0] };
+  });
+  const root = images[0]?.root ?? storage;
+  if (!images.some(image => image.replacement) && images.every(image => image.root === root)) return [{ content, root }];
+
+  // Never pull examples out of fenced code blocks.
+  if (/^ {0,3}(?:```|~~~)/m.test(content)) return [{ content, root: storage }];
+  const parts = [];
+  let start = 0;
+  for (const image of images) {
+    if (image.root === storage) continue;
+    const end = image.index + image.text.length;
+    if ((image.index && content[image.index - 1] !== "\n") || (end < content.length && content[end] !== "\n")) continue;
+    const before = content.slice(start, image.index);
+    if (before.trim()) parts.push({ content: before, root: storage });
+    // Give the checkout root only to a single validated image, never surrounding Markdown.
+    const asset = image.replacement;
+    const alt = /^!\[([\w .-]*)\]\(/.exec(image.text);
+    if (asset && alt) parts.push({ content: `![${alt[1]}](<${asset.path}>)`, root: asset.root });
+    else parts.push({ content: image.text, root: image.root });
+    start = end;
+  }
+  if (content.slice(start).trim()) parts.push({ content: content.slice(start), root: storage });
+  return parts;
+}
+
+function MessageMarkdown({ content, threadId, worktrees, recovered, messageId }: { recovered?: NodeView["recoveredImages"]; messageId?: string; content: string; threadId: string | null; worktrees: string[] }) {
   const sdk = useSdk();
-  const [location, setLocation] = useState<{ threadId: string; document: MarkdownProps["experimental_document"] }>();
+  const [location, setLocation] = useState<{ threadId: string; hostId: string; storageRootPath: string }>();
   const source = content.includes("![") ? threadId : null;
   useEffect(() => {
     if (!source) return;
     let active = true;
     void sdk.threads.storageLocation({ threadId: source }).then(({ hostId, storageRootPath }) => {
-      // A host document confines images to this thread and leaves links alone.
-      // Messages have no file, so anchor relative paths at the storage root.
-      if (active) setLocation({ threadId: source, document: {
-        threadId: null, rootPath: storageRootPath,
-        target: { kind: "host", hostId, path: `${storageRootPath}/message.md` },
-      } });
+      if (active) setLocation({ threadId: source, hostId, storageRootPath });
     }).catch(() => {
       // Deleted threads can still show the original Markdown.
     });
     return () => { active = false; };
   }, [sdk, source]);
-  return <Markdown content={content} experimental_document={location && location.threadId === source ? location.document : undefined}/>;
+  // BB owns fence parsing, file resolution and the isolated preview frame.
+  const message = messageId && threadId
+    ? { id: messageId, threadId, turnId: null, projectId: null }
+    : undefined;
+  if (!location || location.threadId !== source) return <Markdown content={content} experimental_message={message}/>;
+  return imageDocuments(content, location.storageRootPath, worktrees, recovered).map(({ content, root }, index) =>
+    <Markdown key={index} content={content} experimental_message={message} experimental_document={{
+      threadId: null, rootPath: root,
+      target: { kind: "host", hostId: location.hostId, path: `${root}/message.md` },
+    }}/>);
+}
+
+// A link alone never grants file access. Only preview a simple raster filename
+// that BB has already shown in this bot thread. Never route the post itself
+// through the temporary directory, even when it contains other image syntax.
+function ViewedPreview({ threadId, path, postedAt }: { postedAt: number; threadId: string; path: string }) {
+  const sdk = useSdk();
+  const [host, setHost] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    async function resolve() {
+      // Posts store time, not an event cursor. Skip newer completions and
+      // bound the history lookup even when the thread has years of events.
+      let beforeSeq: number | undefined;
+      for (let page = 0; active && page < 3; page++) {
+        const events = await sdk.threads.events.list({
+          threadId, beforeSeq, types: ["item/completed"], order: "desc", limit: "100",
+        });
+        if (!active) return;
+        if (events.some(event => {
+          const item = (event.data as { item?: { type?: unknown; path?: unknown } } | undefined)?.item;
+          return event.createdAt <= postedAt && item?.type === "imageView" && item.path === path;
+        })) {
+          const { hostId } = await sdk.threads.storageLocation({ threadId });
+          if (active) setHost(hostId);
+          return;
+        }
+        if (events.length < 100) return;
+        beforeSeq = events.at(-1)!.seq;
+      }
+    }
+    void resolve().catch(() => {}); // Keep the original link if history is unavailable.
+    return () => { active = false; };
+  }, [sdk, threadId, path, postedAt]);
+  if (!host) return null;
+  const root = path.slice(0, path.lastIndexOf("/"));
+  return <Markdown content={`![Image preview](${path})`} experimental_document={{
+    threadId: null, rootPath: root, target: { kind: "host", hostId: host, path: `${root}/message.md` },
+  }}/>;
 }
 
 function Post({ botId, n, author, reply, quote }: {
@@ -69,6 +145,7 @@ function Post({ botId, n, author, reply, quote }: {
     {typeof n.data.previousThread === "string" && <> <ThreadLink id={n.data.previousThread}>Previous thread</ThreadLink></>}
   </p>;
   const self = n.origin === "user";
+  const preview = !self && /(?<!!)\[[^\]\n]+\]\((\/(?:private\/)?tmp\/[\w-]+\.(?:jpe?g|png|webp|gif))\)/i.exec(n.summary)?.[1];
   return <Bubble name={author(n)} self={self} time={n.createdAt} reference={String(n.id)}
     actions={reply && <div className="bots-actions">
       <Button className="bots-quiet" icon="Reply" label="Reply with quote" onClick={() => reply(n)}/>
@@ -84,7 +161,10 @@ function Post({ botId, n, author, reply, quote }: {
       target?.focus({ preventScroll: true });
       target?.scrollIntoView?.({ block: "center" });
     }}>↩ {author(quote)} · {quote.summary}</button>}
-    <div className="bots-bubble"><MessageMarkdown content={n.summary} threadId={n.threadId}/></div>
+    <div className="bots-bubble">
+      <MessageMarkdown messageId={self ? undefined : `bots-post-${n.id}`} recovered={n.recoveredImages} worktrees={n.imageRoots ?? []} content={n.summary} threadId={n.threadId}/>
+      {preview && n.threadId && <ViewedPreview postedAt={n.createdAt} key={`${n.threadId}:${preview}`} threadId={n.threadId} path={preview}/>}
+    </div>
     {versions && <details className="bots-edits"><summary>Edited</summary>
       {versions.map((text, i) => <p key={i}>{text}</p>)}
     </details>}
@@ -96,6 +176,11 @@ export function Feed({ room, quote, choose }: {
   room: Room; quote?: (p: NodeView) => void; choose?: (id: number) => void;
 }) {
   const { run } = room.board;
+  // bots_begin records verified workspace paths, including completed workers.
+  const worktrees = room.board.nodes.flatMap(({ kind, data }) =>
+    (kind === "intent" || kind === "review") && data.begun === true &&
+    typeof data.worktreePath === "string" && data.worktreePath.startsWith("/") && data.worktreePath !== "/"
+      ? [data.worktreePath] : []);
   const rpc = useRpc<typeof rpcContract>();
   const [older, setOlder] = useState<Timeline>();
   const [loading, setLoading] = useState(false);
@@ -156,7 +241,7 @@ export function Feed({ room, quote, choose }: {
   if (run.summary && run.finishedAt && !posts.some(p => p.createdAt >= run.finishedAt! && (p.data.final || p.summary === run.summary))
       && (!start.before || (nodes[0]?.createdAt ?? 0) <= run.finishedAt)) {
     messages.push({ id: -1, at: run.finishedAt, by: `bot:${run.botThreadId ?? ""}`, body: <Bubble name={room.name} time={run.finishedAt}>
-      <div className="bots-bubble"><MessageMarkdown content={run.summary} threadId={run.botThreadId}/></div>
+      <div className="bots-bubble"><MessageMarkdown messageId={`bots-summary-${run.id}`} worktrees={worktrees} content={run.summary} threadId={run.botThreadId}/></div>
     </Bubble> });
   }
   messages.sort((a,b) => a.at - b.at || a.id - b.id);

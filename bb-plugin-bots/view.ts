@@ -1,3 +1,4 @@
+import { recoveredImages } from "./recovered.js";
 // The Bots page and the optional thread tab read the same board. Keep model
 // session options, raw output and untrusted thread metadata off the wire.
 
@@ -86,7 +87,26 @@ export function registerView(rt: Runtime): void {
 
   function timeline(botId: string, before?: number) {
     const page = board.chatPage(botId, before, undefined, "chat");
-    return { ...page, items: page.items.map(nodeView) };
+    // A conversation can span runs. Resolve against the posting run even
+    // after its workers have finished and disappeared from the current board.
+    const roots = new Map<string, { paths: string[]; workers: BoardNode[]; checkout: string }>();
+    const items = page.items.map(node => {
+      const view = nodeView(node);
+      if (node.kind !== "post" || node.origin !== "bot" || !node.summary.includes("![")) return view;
+      let run = roots.get(node.runId);
+      if (!run) {
+        const workers = board.listNodes(node.runId, "intent");
+        const paths = [...workers, ...board.listNodes(node.runId, "review")]
+          .flatMap(({ data }) => data.begun === true && typeof data.worktreePath === "string" &&
+            data.worktreePath.startsWith("/") && data.worktreePath !== "/" ? [data.worktreePath] : []);
+        run = { paths, workers, checkout: board.requireRun(node.runId).settings.checkout };
+        roots.set(node.runId, run);
+      }
+      view.recoveredImages = recoveredImages(node.summary, run.checkout, run.workers.map(w => w.data));
+      view.imageRoots = run.paths.filter(path => node.summary.includes(path + "/"));
+      return view;
+    });
+    return { ...page, items };
   }
 
   bb.rpc.register(rpcContract, {
