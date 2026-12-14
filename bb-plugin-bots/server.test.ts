@@ -463,6 +463,19 @@ describe("the Bots page", () => {
     expect(guidance).not.toContain("Reply directly to questions");
   });
 
+  it("allows a requested series of reviewed commits through chat until revoked", async () => {
+    const t = await setup();
+    const bot = await startRun(t);
+    const overview = async () => text(await t.call("bots_overview", {}, bot));
+    expect(await overview()).toContain("Commit permission is off");
+    expect(isError(await t.call("bots_configure", { allowCommit: true }, bot))).toBe(false);
+    const granted = await overview();
+    expect(granted).toContain("one commit by default");
+    expect(granted).toContain("Complete the whole series without asking again");
+    expect(isError(await t.call("bots_configure", { allowCommit: false }, bot))).toBe(false);
+    expect(await overview()).toContain("Commit permission is off");
+  });
+
   it("accepts messages after a stop without restarting paused work or leaking a grant", async () => {
     const t = await setup();
     const bot = await startRun(t, {allowCommit:true});

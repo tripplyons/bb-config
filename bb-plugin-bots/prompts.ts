@@ -421,8 +421,8 @@ export function renderLessonBlock(lessons: Lesson[]): { text: string; ids: numbe
 
 export function commitRule(run: Run) {
   return run.settings.allowCommit
-    ? "Only the bot may make one commit of the reviewed, passing changes on the current branch. Preserve other changes and the user's index. Report the commit. This permission expires when work finishes or stops."
-    : "Leave all changes unstaged and uncommitted. Commit permission is off.";
+    ? "Only the bot may commit reviewed, passing changes on the current branch before bots_finish_run. Make one commit by default. If the user requests multiple commits, follow their grouping and count. Complete the whole series without asking again. Check bots_overview before each commit for revocation. Preserve unrelated changes and the user's index. Report each commit. This permission expires when work finishes or stops."
+    : "Commit permission is off. Leave changes unstaged and uncommitted unless the user explicitly requests commits for this work. In that case set allowCommit to true with bots_configure and refresh bots_overview.";
 }
 
 export const QUESTION_ROUTING = `Answer simple questions from known facts, status requests and casual chat directly. Handle settings yourself with bots_configure when asked. If a question requires investigation, delegate it even when phrased conversationally or when no implementation is requested. For example, "How does our fork compare with upstream and open PRs?" requires research. Record any new goal with bots_set_goals using add, then use bots_dispatch with writes: [] for read-only workers. Ask for evidence, wait for findings and synthesize the answer. A question alone does not authorize edits.`;

@@ -75,7 +75,7 @@ export function registerCli(rt: Runtime): void {
             smoke: { type: "string", description: "Fast check run in the checkout after each integration" },
             checks: { type: "enum", values: ["review", "once", "thorough"], description: "Check intents allowed" },
             name: { type: "string", description: "Job title for the bot, such as Release Engineer" },
-            "allow-commit": { type: "boolean", description: "Allow one commit of reviewed changes on the current branch" },
+            "allow-commit": { type: "boolean", description: "Allow reviewed commits (one by default, multiple on request) on the current branch" },
             parallel: { type: "integer", min: 1, max: MAX_PARALLEL, description: `Most workers at once (1-${MAX_PARALLEL})` },
             reviewers: { type: "integer", min: 1, max: 10, description: "Most reviewers per review (1-10)" },
             "no-merge-gate": { type: "boolean", description: "Apply patches without the smoke check in the worker's worktree first" },

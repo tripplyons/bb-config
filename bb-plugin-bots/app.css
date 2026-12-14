@@ -202,6 +202,20 @@
   width: fit-content; max-width: 100%; overflow: auto; background: var(--bots-fill);
   border-radius: var(--bots-card) var(--bots-card) var(--bots-card) .25rem; padding: .4rem .7rem;
 }
+/* Give BB's inline previews a definite width even when the message has no prose. */
+.bots-bubble-wrap:has(.bots-bubble iframe),
+.bots-bubble:has(iframe),
+.bots-bubble :has(iframe),
+.bots-bubble iframe {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+}
+/* BB expands previews beyond its normal Markdown column. Keep that expansion inside the bubble. */
+.bots-bubble :has(iframe) {
+  margin-inline: 0 !important;
+  max-width: 100% !important;
+}
 .bots-self .bots-bubble { background: var(--bots-active); border-radius: var(--bots-card) var(--bots-card) .25rem var(--bots-card); }
 .bots-bubble > div > :first-child { margin-top: 0; }
 .bots-bubble > div > :last-child { margin-bottom: 0; }

@@ -474,7 +474,7 @@ describe("bot conversations", () => {
     const configure = vi.fn().mockResolvedValue({runId:"r1",botId:"c1",threadId:"thr_1"});
     const slot = await page("c1", {room:()=>state,say,configure});
     const composer = await slot.findByTestId("bb-follow-up-composer-input");
-    expect(slot.container.textContent).not.toMatch(/task complete|new task|allow one commit|task history/i);
+    expect(slot.container.textContent).not.toMatch(/task complete|new task|allow commits|task history/i);
     expect(slot.queryByRole("button", {name:"Message"})).toBeNull();
     expect(slot.queryByLabelText("Crew")).toBeNull();
     fireEvent.change(composer,{target:{value:"Try again"}});
@@ -483,7 +483,7 @@ describe("bot conversations", () => {
     expect(say.mock.calls[0]![0]).toMatchObject({botId:"c1",request:{input:[{text:"Try again"}]}});
     expect(slot.inspection.navigateCalls).toHaveLength(0);
     fireEvent.click(slot.getByLabelText("Settings"));
-    fireEvent.click(slot.getByLabelText("Allow one commit after review"));
+    fireEvent.click(slot.getByLabelText("Allow commits after review"));
     fireEvent.click(slot.getByText("Save settings"));
     await waitFor(()=>expect(configure).toHaveBeenCalledWith({runId:"r1",changes:{allowCommit:true}}));
     slot.lifecycle.unmount();

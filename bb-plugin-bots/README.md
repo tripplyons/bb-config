@@ -7,7 +7,7 @@ Give a bot a job title, choose its checkout, and send a message. The bot stays i
 1. Choose **+** beside **Bots** above the threads. You can also invoke `$bots` with a request in a project thread and open the setup link.
 2. Give the bot a job title such as "Release Engineer". Add standing instructions if you want it to remember project conventions.
 3. Choose a project and its local Git checkout. Choose the bot model and effort. Workers and reviewers follow the bot's model unless you choose their models separately. The crew cap counts workers and reviewers together. It excludes the bot.
-4. Leave **Allow one commit after review** off to keep changes uncommitted. Send your first message.
+4. Leave **Allow commits after review** off to keep changes uncommitted. Send your first message.
 
 For example, send "Add a keyboard shortcut for search and test it." Then ask "Which keys did you choose?" or "Make it work on Windows too." The bot answers from known facts and reports status directly. If you ask "How does our fork compare with upstream and open PRs?", the bot assigns read-only workers to investigate and summarizes their evidence. When you request changes, the bot coordinates implementation and review.
 
@@ -19,7 +19,7 @@ Use **Cmd+1** through **Cmd+9** on Mac to open the corresponding visible sidebar
 
 Open the gear in the chat header. You can also say "Limit the crew to two people" or "Switch to a fresh thread and keep your settings." Changing the bot model or effort starts a new BB thread in the same checkout. Its handoff includes recent messages and board context. You can open the previous thread from the chat. Active workers keep their models.
 
-Only the bot may make the one approved commit, on the current branch, after review passes. The approval expires when work ends or stops. You can grant or revoke it in settings or by explicit instruction in chat. This is an instruction to the agent. BB's tool approval mode still applies. Neither setting grants permission to push or deploy.
+Only the bot can commit on the current branch after review passes. It makes one commit by default. Ask for separate commits in chat, for example "Commit the fix and tests separately." That request covers the full series. The approval expires when work ends or stops. You can grant or revoke it in settings or by explicit instruction in chat. This is an instruction to the agent. BB's tool approval mode still applies. Neither setting grants permission to push or deploy.
 
 ## Follow the work
 

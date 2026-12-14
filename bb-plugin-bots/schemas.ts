@@ -182,7 +182,7 @@ export const configureSchema = modelsSchema.extend({
   reviewers: z.number().int().min(1).max(10).optional(),
   setup: z.string().trim().max(1000).optional(),
   smokeCheck: z.string().trim().max(1000).optional(),
-  allowCommit: z.boolean().optional().describe("Allow the bot one commit of reviewed changes? Only change with the user's explicit permission."),
+  allowCommit: z.boolean().optional().describe("Allow reviewed commits on the current branch? A request for multiple commits authorizes the whole series. Only change with the user's explicit permission."),
 });
 export type Configure = z.infer<typeof configureSchema>;
 

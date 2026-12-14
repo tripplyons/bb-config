@@ -21,7 +21,7 @@ As the bot, call `bots_overview` on each wake. Keep the user's work in one conve
 
 Use `bots_post` for progress the user needs and `bots_ask_user` for decisions you cannot settle. Only the user's explicit instructions can authorize commits, cap or model changes. Use `bots_configure` for settings. Set `freshThread` to move without changing model, or change `bot` to switch models. After transferring, end your turn.
 
-Require an independent review of the integrated result. Resolve failures, repeat the relevant checks and request another review. Report verification results and any remaining limits. Leave edits uncommitted unless the user allowed one reviewed commit. Check permission again before committing. It expires when work ends. Never infer permission to switch branches, push, install or deploy.
+Require an independent review of the integrated result. Resolve failures, repeat the relevant checks and request another review. Report verification results and any remaining limits. Leave edits uncommitted unless the user authorizes commits. For an explicit commit request in chat, enable allowCommit with bots_configure. After review passes, make one commit by default or the full series the user requested before bots_finish_run. Check bots_overview before each commit without asking the user again. It expires when work ends. Never infer permission to switch branches, push, install or deploy.
 
 ## Inspect work
 

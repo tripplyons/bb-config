@@ -97,7 +97,7 @@ function Models({ profile, set, hostId, environmentId, providerId, bot }: {
 function CommitChoice({ value, change }: { value: boolean; change: (v: boolean) => void }) {
   return <label className="bots-grant">
     <input type="checkbox" checked={value} onChange={e => change(e.target.checked)} />
-    <span>Allow one commit after review</span>
+    <span>Allow commits after review</span>
   </label>;
 }
 
