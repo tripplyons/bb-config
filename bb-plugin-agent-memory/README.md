@@ -2,7 +2,7 @@
 
 This bb plugin gives every agent thread persistent cross-session memory. The store is `~/.agents/memory/`, a small folder of Markdown pages indexed by `MEMORY.md`. The store is outside this repo.
 
-The design follows Anthropic's "The components of agent memory" post, the Memory tool docs, and Claude Code's auto memory. It tells agents what memory is for rather than fixed rules, keeps the layer read in every session small, and consolidates notes in separate dream passes.
+The design follows Anthropic's "The components of agent memory" post, the Memory tool docs, and Claude Code's auto memory. Agents read the memory skill and relevant notes at the start of every task, including follow-ups. Before replying, they save new durable lessons and correct stale notes. They skip the write when nothing changed.
 
 ## What a thread gets
 
@@ -11,7 +11,7 @@ The design follows Anthropic's "The components of agent memory" post, the Memory
   - the path to this project's page, `projects/<name>.md`, or a suggested path when none exists
   - upkeep problems: an index over budget, links to missing pages, and pages the index does not link
 
-  Child threads, such as Bots workers, get only a pointer to memory. bb reads the instructions when a provider session starts, so a change to `MEMORY.md` reaches a thread at its next session start.
+  Child threads, such as Bots workers, get the same task instructions and a pointer to the index. bb reads the instructions when a provider session starts, so a change to `MEMORY.md` reaches a thread at its next session start.
 - **The `memory` skill.** `skills/memory/SKILL.md` covers recall, what is worth keeping, how to write safely when several agents share the store, and the index budget. `skills/memory/references/dream.md` holds the dream procedure, which the agent loads only when it runs a pass.
 
 The memory rules live in this plugin rather than in bb's custom instructions, so turning the plugin off removes all of it.

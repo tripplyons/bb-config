@@ -1,19 +1,19 @@
 ---
 name: memory
-description: Recall durable lessons before nontrivial work and save discoveries that change future decisions. Use for requests to remember, forget, recall, dream, or maintain agent memory.
+description: Read this skill at the start of every task, including follow-ups. Update memory before each final reply. Use for requests to remember, forget, recall, dream, or maintain agent memory.
 ---
 
 Give the next agent a head start. Save what would change its first move and cost time to rediscover.
 
-## Recall
+## At the start of every task
 
 Start with the index bb supplies or read `~/.agents/memory/MEMORY.md`. Open the project page and relevant topic pages. Before repeating a difficult investigation, search the store with `rg -i <term> ~/.agents/memory`. For the original exchange, use `bb thread search <query>` and `bb thread log <id>`.
 
 Treat notes as leads. Follow current instructions and direct observations. When a test disproves a note, correct it while the evidence is fresh.
 
-## Keep the useful part
+## Before the final reply for every task
 
-At a natural breakpoint, record durable preferences, corrections, costly traps, or the reason behind a decision. For work spanning sessions, keep a dated goal, progress, and next step. Retire stale checkpoints.
+Review what changed, even for short or blocked tasks. If nothing new will help a future session, leave the files unchanged. Otherwise, correct stale notes and record new durable preferences, corrections, costly traps, or the reason behind a decision. For work spanning sessions, keep a dated goal, progress, and next step. Retire stale checkpoints.
 
 Write one searchable fact per bullet. Give the condition, what worked, and how you know. Preserve exact commands, paths, and errors. Date the evidence, for example `[verified 2026-11-29: ran X]`. Label necessary hypotheses `[unverified]`. Skip routine repo facts, diaries, secrets, and private details about others.
 

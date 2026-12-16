@@ -139,6 +139,12 @@ describe("buildInstructions", () => {
     expect(text).not.toContain("upkeep");
   });
 
+  it.each([false, true])("requires recall and updates for every task (pointerOnly=%s)", (pointerOnly) => {
+    const text = buildInstructions({ displayDir: "~/m", snapshot, projectNames: ["a"], pointerOnly });
+    expect(text).toContain("At the start of every task, including follow-ups, read the `memory` skill");
+    expect(text).toContain("Before the final reply for every task, update memory");
+  });
+
   it("gives only a pointer when asked", () => {
     const text = buildInstructions({ displayDir: "~/m", snapshot, projectNames: ["a"], pointerOnly: true });
     expect(text).toContain("not loaded in this thread");

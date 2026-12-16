@@ -137,18 +137,21 @@ export function buildInstructions(options: BuildOptions): string {
   const { displayDir, snapshot, projectNames: names, pointerOnly } = options;
   const parts = ["## Memory", "", PURPOSE(displayDir), ""];
 
+  parts.push(
+    "- At the start of every task, including follow-ups, read the `memory` skill before doing other work. Review the index and open the project page and relevant topic pages.",
+    "- Before the final reply for every task, update memory with new durable lessons and correct stale notes. If nothing changed, skip the write.",
+  );
+
   if (pointerOnly) {
     parts.push(
       "The memory index is not loaded in this thread. " +
-        `If the task needs knowledge from earlier sessions, read \`${displayDir}/MEMORY.md\` and the pages it links.`,
+        `Read \`${displayDir}/MEMORY.md\` and the pages it links.`,
     );
     return parts.join("\n");
   }
 
   parts.push(
-    "- The index, MEMORY.md, is below. Before non-trivial work, open the pages it links that apply to the task.",
     "- Treat a note as a hint. When a note disagrees with what you observe, trust the observation and fix the note.",
-    "- When you learn something durable and non-obvious that a later session would need, record it with the skill at a natural breakpoint, not in the middle of a step.",
   );
 
   const page = projectPage(snapshot, names);
