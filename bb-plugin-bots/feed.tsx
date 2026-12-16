@@ -28,7 +28,19 @@ function Bubble({ name, time, self, children, actions, reference }: {
 // BB allows one root per host document. Keep a single Markdown document
 // whenever possible, splitting standalone images only for mixed roots.
 function imageDocuments(content: string, storage: string, worktrees: string[], workerRoots: string[], recovered: NodeView["recoveredImages"]) {
-  const images = [...content.matchAll(/!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s)]+))[^)\n]*\)/g)].map(match => {
+  // Mask code while preserving offsets into the original Markdown.
+  let fence = "";
+  const prose = content.replace(/^[^\r\n]+/gm, line => {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!fence) {
+      if (!marker || (marker[1]![0] === "`" && marker[2]!.includes("`"))) return line;
+      fence = marker[1]!;
+    } else if (marker && marker[1]!.startsWith(fence) && !marker[2]!.trim()) {
+      fence = "";
+    }
+    return " ".repeat(line.length);
+  });
+  const images = [...prose.matchAll(/!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s)]+))[^)\n]*\)/g)].map(match => {
     const path = match[1] ?? match[2]!;
     const workerRoot = workerRoots.find(dir => path.startsWith(dir + "/") && !path.split("/").includes(".."));
     const root = workerRoot ?? worktrees.find(dir => path.startsWith(dir + "/")) ?? storage;
@@ -38,8 +50,6 @@ function imageDocuments(content: string, storage: string, worktrees: string[], w
   const root = images[0]?.root ?? storage;
   if (!images.some(image => image.workerRoot || image.replacement) && images.every(image => image.root === root)) return [{ content, root }];
 
-  // Never pull examples out of fenced code blocks.
-  if (/^ {0,3}(?:```|~~~)/m.test(content)) return [{ content, root: storage }];
   const parts = [];
   let start = 0;
   for (const image of images) {
