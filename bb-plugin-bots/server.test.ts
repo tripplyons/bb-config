@@ -526,7 +526,7 @@ describe("the Bots page", () => {
       const assignment = { summary: "Document the build", writes: ["notes.txt"] };
       expect(isError(await t.call("bots_dispatch", {intents:[assignment]}, bot))).toBe(false);
       expect(isError(await t.call("bots_begin", {}, worker))).toBe(false);
-      await t.call("bots_post", { text: `![preview](${t.worktree(worker)}/preview.png)` }, bot);
+      await t.call("bots_post", { text: `![preview](${t.worktree(worker)}/preview.png)\n![worker](/thread-storage/${worker}/image.png)\n![other](/thread-storage/thr_2/other.png)` }, bot);
       const base = readFileSync(join(t.checkout,"notes.txt"),"utf8");
       expect(readFileSync(join(t.worktree(worker),"notes.txt"),"utf8")).toBe(base);
       write(t.worktree(worker), "notes.txt", base + line);
@@ -554,6 +554,8 @@ describe("the Bots page", () => {
     await check("thr_4","thr_5","Test with npm test.\n");
     const state = await room(t);
     expect(state.board.run).toMatchObject({status:"complete",botThreadId:bot});
+    expect(state.timeline.items.filter(n => n.imageRoots).map(n => n.imageWorkerIds))
+      .toEqual([["thr_2"], ["thr_4"]]);
     expect(state.timeline.items.filter(n => n.imageRoots).map(n => n.imageRoots))
       .toEqual([[t.worktree("thr_2")], [t.worktree("thr_4")]]);
     expect(state.timeline.items.some(n => n.kind === "review" || n.kind === "intent")).toBe(false);

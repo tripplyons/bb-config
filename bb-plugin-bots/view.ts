@@ -103,6 +103,8 @@ export function registerView(rt: Runtime): void {
         roots.set(node.runId, run);
       }
       view.recoveredImages = recoveredImages(node.summary, run.checkout, run.workers.map(w => w.data));
+      view.imageWorkerIds = run.workers.flatMap(({ threadId, data }) =>
+        data.begun === true && threadId && node.summary.includes(`/thread-storage/${threadId}/`) ? [threadId] : []);
       view.imageRoots = run.paths.filter(path => node.summary.includes(path + "/"));
       return view;
     });

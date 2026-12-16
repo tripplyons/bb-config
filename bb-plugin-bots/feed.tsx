@@ -27,15 +27,16 @@ function Bubble({ name, time, self, children, actions, reference }: {
 
 // BB allows one root per host document. Keep a single Markdown document
 // whenever possible, splitting standalone images only for mixed roots.
-function imageDocuments(content: string, storage: string, worktrees: string[], recovered: NodeView["recoveredImages"]) {
+function imageDocuments(content: string, storage: string, worktrees: string[], workerRoots: string[], recovered: NodeView["recoveredImages"]) {
   const images = [...content.matchAll(/!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^\s)]+))[^)\n]*\)/g)].map(match => {
     const path = match[1] ?? match[2]!;
-    const root = worktrees.find(dir => path.startsWith(dir + "/")) ?? storage;
+    const workerRoot = workerRoots.find(dir => path.startsWith(dir + "/") && !path.split("/").includes(".."));
+    const root = workerRoot ?? worktrees.find(dir => path.startsWith(dir + "/")) ?? storage;
     const replacement = recovered?.find(image => image.source === path);
-    return { replacement, root, index: match.index, text: match[0] };
+    return { replacement, workerRoot, root, index: match.index, text: match[0] };
   });
   const root = images[0]?.root ?? storage;
-  if (!images.some(image => image.replacement) && images.every(image => image.root === root)) return [{ content, root }];
+  if (!images.some(image => image.workerRoot || image.replacement) && images.every(image => image.root === root)) return [{ content, root }];
 
   // Never pull examples out of fenced code blocks.
   if (/^ {0,3}(?:```|~~~)/m.test(content)) return [{ content, root: storage }];
@@ -58,26 +59,32 @@ function imageDocuments(content: string, storage: string, worktrees: string[], r
   return parts;
 }
 
-function MessageMarkdown({ content, threadId, worktrees, recovered, messageId }: { recovered?: NodeView["recoveredImages"]; messageId?: string; content: string; threadId: string | null; worktrees: string[] }) {
+function MessageMarkdown({ content, threadId, worktrees, recovered, messageId, imageWorkerIds }: { imageWorkerIds?: string[]; recovered?: NodeView["recoveredImages"]; messageId?: string; content: string; threadId: string | null; worktrees: string[] }) {
   const sdk = useSdk();
-  const [location, setLocation] = useState<{ threadId: string; hostId: string; storageRootPath: string }>();
+  const [location, setLocation] = useState<{ key: string; hostId: string; storageRootPath: string; workerRoots: string[] }>();
   const source = content.includes("![") ? threadId : null;
+  const key = JSON.stringify([source, imageWorkerIds]);
   useEffect(() => {
     if (!source) return;
     let active = true;
-    void sdk.threads.storageLocation({ threadId: source }).then(({ hostId, storageRootPath }) => {
-      if (active) setLocation({ threadId: source, hostId, storageRootPath });
+    void sdk.threads.storageLocation({ threadId: source }).then(async ({ hostId, storageRootPath }) => {
+      const workers = await Promise.allSettled((imageWorkerIds ?? []).map(threadId =>
+        sdk.threads.storageLocation({ threadId })));
+      const workerRoots = workers.flatMap(result =>
+        result.status === "fulfilled" && result.value.hostId === hostId && result.value.storageRootPath.startsWith("/") &&
+        result.value.storageRootPath !== "/" ? [result.value.storageRootPath] : []);
+      if (active) setLocation({ key, hostId, storageRootPath, workerRoots });
     }).catch(() => {
       // Deleted threads can still show the original Markdown.
     });
     return () => { active = false; };
-  }, [sdk, source]);
+  }, [sdk, source, key]);
   // BB owns fence parsing, file resolution and the isolated preview frame.
   const message = messageId && threadId
     ? { id: messageId, threadId, turnId: null, projectId: null }
     : undefined;
-  if (!location || location.threadId !== source) return <Markdown content={content} experimental_message={message}/>;
-  return imageDocuments(content, location.storageRootPath, worktrees, recovered).map(({ content, root }, index) =>
+  if (!location || location.key !== key) return <Markdown content={content} experimental_message={message}/>;
+  return imageDocuments(content, location.storageRootPath, worktrees, location.workerRoots, recovered).map(({ content, root }, index) =>
     <Markdown key={index} content={content} experimental_message={message} experimental_document={{
       threadId: null, rootPath: root,
       target: { kind: "host", hostId: location.hostId, path: `${root}/message.md` },
@@ -162,7 +169,7 @@ function Post({ botId, n, author, reply, quote }: {
       target?.scrollIntoView?.({ block: "center" });
     }}>↩ {author(quote)} · {quote.summary}</button>}
     <div className="bots-bubble">
-      <MessageMarkdown messageId={self ? undefined : `bots-post-${n.id}`} recovered={n.recoveredImages} worktrees={n.imageRoots ?? []} content={n.summary} threadId={n.threadId}/>
+      <MessageMarkdown messageId={self ? undefined : `bots-post-${n.id}`} imageWorkerIds={n.imageWorkerIds} recovered={n.recoveredImages} worktrees={n.imageRoots ?? []} content={n.summary} threadId={n.threadId}/>
       {preview && n.threadId && <ViewedPreview postedAt={n.createdAt} key={`${n.threadId}:${preview}`} threadId={n.threadId} path={preview}/>}
     </div>
     {versions && <details className="bots-edits"><summary>Edited</summary>

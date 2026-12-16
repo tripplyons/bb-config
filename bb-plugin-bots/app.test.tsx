@@ -356,6 +356,35 @@ describe("bot conversations", () => {
     }
   });
 
+  it("isolates the Video Editor preview from links and unrelated storage", async () => {
+    const state = conversation();
+    const threadId = "thr_xmc9an9nf5";
+    const worker = "thr_245vvi899y";
+    const root = (id: string) => `/Users/tripp/.bb/thread-storage/${id}`;
+    const content = "Two reusable animated scenes are ready. The first demonstrates edge detection with a sliding filter. The second shows how a moving average smooths a noisy signal.\n\n![Rendered animation previews](/Users/tripp/.bb/thread-storage/thr_245vvi899y/scenes-full.png)\n\n[Scene guide](docs/scenes.md) · [Rust example](examples/scenes/video.rs)\n\nAll 21 Rust tests passed, and the existing 18-shot demo still renders. The tracking tutorial is still in progress.";
+    const unrelated = `![other](${root("thr_other")}/shot.png)`;
+    state.timeline.items.push(node("post", content, { threadId, id: 1018, imageWorkerIds: [worker] }),
+      node("post", unrelated, { threadId, id: 1019 }));
+    const storageLocation = vi.fn(async ({ threadId }) => ({ hostId: "host_1", storageRootPath: root(threadId) }));
+    markdown.mockClear();
+    const app = await loadPluginApp(() => import("./app"));
+    const slot = renderSlot(app.navPanels.find(p => p.path === "chat")!, { subPath: "c1" }, {
+      rpc: { room: () => state }, sdk: { threads: { storageLocation } },
+    });
+    try {
+      const routed = (content: string, id: string) => expect.objectContaining({
+        content, experimental_document: expect.objectContaining({ rootPath: root(id) }),
+      });
+      await waitFor(() => expect(markdown.mock.calls.map(([props]) => props)).toEqual(expect.arrayContaining([
+        routed(content.split("\n\n")[1]!, worker), routed(unrelated, threadId),
+        routed(content.slice(content.indexOf("\n\n[Scene guide]")), threadId),
+      ])));
+      expect(storageLocation).not.toHaveBeenCalledWith({ threadId: "thr_other" });
+    } finally {
+      slot.lifecycle.unmount();
+    }
+  });
+
   it("routes saved screenshots through the posting thread's storage after a thread switch", async () => {
     const state = conversation();
     const threadId = "thr_peadyb7e7y";

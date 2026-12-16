@@ -8,6 +8,7 @@ import { answerSchema, configureSchema, permissionSchema, startSchema, targetSch
 const nodeView = z.object({
   id: z.number(),
   recoveredImages: z.array(z.object({ source: z.string(), path: z.string(), root: z.string() })).optional(),
+  imageWorkerIds: z.array(z.string()).optional(),
   imageRoots: z.array(z.string()).optional(),
   kind: z.enum(["goal", "constraint", "intent", "fact", "hint", "question", "review", "fix", "message", "post"]),
   status: z.string(),
