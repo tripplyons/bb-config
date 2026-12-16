@@ -9,8 +9,9 @@ function freshBoard(): Board {
   return new Board(db);
 }
 
-function run(board: Board, projectId: string) {
+function run(board: Board, projectId: string, botId?: string) {
   return board.createRun({
+    botId,
     projectId,
     originThreadId: null,
     environmentId: null,
@@ -22,6 +23,24 @@ function run(board: Board, projectId: string) {
 }
 
 describe("board", () => {
+  it("allows only started workers from the posting bot's history", () => {
+    const board = freshBoard();
+    const first = run(board, "proj_a");
+    const other = run(board, "proj_a");
+    const worker = (runId: string, threadId: string, begun: boolean) =>
+      board.addNode({ runId, threadId, kind: "intent", status: "done", summary: "Render", origin: "bot", data: { begun } });
+    worker(first.id, "thr_245vvi899y", true);
+    worker(other.id, "thr_other", true);
+    worker(first.id, "thr_pending", false);
+    board.updateRun(first.id, { status: "complete" });
+    const later = run(board, "proj_a", first.botId);
+    board.updateRun(later.id, { status: "complete" });
+    worker(run(board, "proj_a", first.botId).id, "thr_future", true);
+    const post = board.post(later.id, "bot", ["thr_future", "thr_other", "thr_pending", "thr_245vvi899y", "thr_245vvi899y"]
+      .map(id => `![Preview](/Users/tripp/.bb/thread-storage/${id}/scenes-full.png)`).join("\n"));
+    expect(board.imageWorkerIds(post)).toEqual(["thr_245vvi899y"]);
+  });
+
   it("pages backwards through one bot's messages without exposing another bot or private facts", () => {
     const board = freshBoard();
     const first = run(board, "proj_a");

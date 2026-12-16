@@ -363,11 +363,19 @@ describe("bot conversations", () => {
     const root = (id: string) => `/Users/tripp/.bb/thread-storage/${id}`;
     const content = "Two reusable animated scenes are ready. The first demonstrates edge detection with a sliding filter. The second shows how a moving average smooths a noisy signal.\n\n![Rendered animation previews](/Users/tripp/.bb/thread-storage/thr_245vvi899y/scenes-full.png)\n\n[Scene guide](docs/scenes.md) · [Rust example](examples/scenes/video.rs)\n\nAll 21 Rust tests passed, and the existing 18-shot demo still renders. The tracking tutorial is still in progress.";
     const final = "New videos now use **fully compiled, per-video Rust code** with fframes 1.5.0. You can use shared kit scenes, write custom animations from scratch, or combine both in the same video.\n\n```sh\nscripts/vid new my-video\nscripts/vid review my-video\nscripts/vid export my-video\n```\n\nEdit `projects/my-video/video.rs`. Recompilation happens automatically.\n\n### New scenes\n\nThe shared kit now includes animated edge detection and signal smoothing demonstrations.\n\n![Rendered scene previews](/Users/tripp/.bb/thread-storage/thr_245vvi899y/scenes-full.png)\n\n### Documentation and examples\n\n- [Getting started with Rust videos](README.md)\n- [Detailed animation tutorial based on ff-tracking](docs/tracking.md)\n- [Reusable scene guide](docs/scenes.md)\n- [Watch the tracking example](/Users/tripp/.bb/thread-storage/thr_fb5qvqwkmr/tracking-study.mp4)\n\n**Verification passed.** All 21 Rust tests, nine Python tests, the existing 18-shot demo, and independent review passed. Existing JSON projects remain compatible. A nonblocking macOS QTKit linker warning remains.\n\nChanges are uncommitted.";
+    const later = `Here are the new **edge detection** and **signal smoothing** animations, sampled at four points each.
+
+![New animated kit scenes](/Users/tripp/.bb/thread-storage/thr_245vvi899y/scenes-full.png)
+
+And here's the [binary search tracking animation](/Users/tripp/.bb/thread-storage/thr_fb5qvqwkmr/tracking-study.mp4).
+
+I'm rendering all four new animations into one interactive player now.`;
     const example = ["~~~~md", content.split("\n\n")[1], "~~~", "~~~~", "```md", content.split("\n\n")[1]].join("\n");
     const unrelated = `![other](${root("thr_other")}/shot.png)`;
     state.timeline.items.push(node("post", content, { threadId, id: 1018, imageWorkerIds: [worker] }),
       node("post", unrelated, { threadId, id: 1019 }),
       node("post", final, { threadId, id: 1020, data: { final: true }, imageWorkerIds: [worker] }),
+      node("post", later, { threadId, id: 1130, imageWorkerIds: [worker] }),
       node("post", example, { threadId, id: 1021, imageWorkerIds: [worker] }));
     const storageLocation = vi.fn(async ({ threadId }) => ({ hostId: "host_1", storageRootPath: root(threadId) }));
     markdown.mockClear();
@@ -381,6 +389,8 @@ describe("bot conversations", () => {
       });
       await waitFor(() => expect(markdown.mock.calls.map(([props]) => props)).toEqual(expect.arrayContaining([
         routed(example, threadId),
+        routed(later.split("\n\n")[1]!, worker),
+        routed(later.slice(later.indexOf("\n\nAnd here")), threadId),
         routed(final.slice(0, final.indexOf("![")), threadId),
         routed(final.split("\n\n")[5]!, worker),
         routed(final.slice(final.indexOf("\n\n### Documentation")), threadId),

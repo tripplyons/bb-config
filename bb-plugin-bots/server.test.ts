@@ -555,7 +555,7 @@ describe("the Bots page", () => {
     const state = await room(t);
     expect(state.board.run).toMatchObject({status:"complete",botThreadId:bot});
     expect(state.timeline.items.filter(n => n.imageRoots).map(n => n.imageWorkerIds))
-      .toEqual([["thr_2"], ["thr_4"]]);
+      .toEqual([["thr_2"], ["thr_4", "thr_2"]]);
     expect(state.timeline.items.filter(n => n.imageRoots).map(n => n.imageRoots))
       .toEqual([[t.worktree("thr_2")], [t.worktree("thr_4")]]);
     expect(state.timeline.items.some(n => n.kind === "review" || n.kind === "intent")).toBe(false);

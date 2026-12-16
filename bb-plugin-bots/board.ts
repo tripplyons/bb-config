@@ -1020,6 +1020,20 @@ export class Board {
     );
   }
 
+  imageWorkerIds(post: BoardNode): string[] {
+    // Look up only referenced threads through nodes_thread, including earlier runs.
+    const ids = new Set(Array.from(post.summary.matchAll(/\/thread-storage\/(thr_[\w-]+)\//g), match => match[1]!));
+    if (!ids.size) return [];
+    const owner = this.db.prepare(`SELECT n.data FROM nodes n
+      JOIN runs worker ON worker.id = n.run_id
+      JOIN runs posting ON posting.id = ? AND posting.bot_id = worker.bot_id
+      WHERE n.thread_id = ? AND n.kind = 'intent' AND worker.seq <= posting.seq`);
+    return [...ids].filter(id => {
+      const row = owner.get(post.runId, id) as Row | undefined;
+      return row && parseJson<Record<string, unknown>>(row.data, {}).begun === true;
+    });
+  }
+
   intentForThread(threadId: string): BoardNode | null {
     const row = this.db
       .prepare(`SELECT * FROM nodes WHERE kind = 'intent' AND thread_id = ? ORDER BY id DESC LIMIT 1`)
