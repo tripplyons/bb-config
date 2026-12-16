@@ -177,7 +177,7 @@ export function registerCli(rt: Runtime): void {
           },
         }),
         archive: cliCommand({
-          summary: "Archive an idle bot without deleting its thread or history",
+          summary: "Archive an idle bot and its current thread, preserving history",
           positionals: [{ name: "bot", description: "Bot id (c1) or run id (r1)", required: true }],
           options: { json },
           async run(input) {
@@ -191,7 +191,7 @@ export function registerCli(rt: Runtime): void {
           },
         }),
         restore: cliCommand({
-          summary: "Restore an archived bot to the active list",
+          summary: "Restore an archived bot and its current thread",
           positionals: [{ name: "bot", description: "Bot id (c1) or run id (r1)", required: true }],
           options: { json },
           async run(input) {

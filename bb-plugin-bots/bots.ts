@@ -289,6 +289,10 @@ export function createBots(rt: Runtime): BotsApi {
       if (board.currentRun(key)?.id !== run.id || rt.transfers.has(run.id)) {
         throw new BoardError("The conversation changed. Refresh and try again.");
       }
+      // Keep the bot visible and retries intact if BB rejects the archive.
+      if (run.botThreadId) {
+        await bb.sdk.threads.archive({ threadId: run.botThreadId });
+      }
       rt.cancelPendingRetriesForRun(run.id);
       rt.cancelPendingResumesForRun(run.id);
       const res = board.archiveBot(key);
@@ -304,6 +308,9 @@ export function createBots(rt: Runtime): BotsApi {
       const run = board.currentRun(key);
       if (!run || run.id !== initial.id) {
         throw new BoardError("The conversation changed. Refresh and try again.");
+      }
+      if (board.isArchived(key) && run.botThreadId) {
+        await bb.sdk.threads.unarchive({ threadId: run.botThreadId });
       }
       const res = board.restoreBot(key);
       return { botId: key, archivedAt: null as null, changed: res.changed };

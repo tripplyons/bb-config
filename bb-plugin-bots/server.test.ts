@@ -86,9 +86,10 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
   let next = 0;
   const spawns: Spawn[] = [];
   const sends: Send[] = [];
-  const failures = { send: false, spawn: false };
+  const failures = { archive: false, unarchive: false, send: false, spawn: false };
   const retries: Retry[] = [];
   const stops: string[] = [];
+  const unarchived: string[] = [];
   const archived: string[] = [];
   const metadata = new Map<string, unknown>();
   const envOf = new Map<string, string>();
@@ -150,8 +151,14 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
           return {};
         },
         archive: async ({ threadId }: { threadId: string }) => {
+          if (failures.archive) throw new Error("archive failed");
           archived.push(threadId);
-          return {};
+          return { ok: true, archivedThreadIds: [threadId] };
+        },
+        unarchive: async ({ threadId }: { threadId: string }) => {
+          if (failures.unarchive) throw new Error("restore failed");
+          unarchived.push(threadId);
+          return { ok: true, progress: "complete" };
         },
         output: async ({ threadId }: { threadId: string }) => ({
           output: threadOutputs.has(threadId) ? threadOutputs.get(threadId)! : "final worker message",
@@ -233,6 +240,7 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
     retries,
     stops,
     archived,
+    unarchived,
     worktree,
     active,
     idle,
@@ -339,7 +347,7 @@ describe("the Bots page", () => {
     expect(t.spawns).toHaveLength(2);
   });
 
-  it("archives and restores bots safely without touching native threads, while safeguarding active work, pending input, and stale clients", async () => {
+  it("archives and restores bots and their current threads while safeguarding active work, pending input, and stale clients", async () => {
     const t = await setup();
     const bot = await startRun(t, { name: "Release Engineer" });
     await t.call("bots_post", { text: "Ready to help." }, bot);
@@ -368,14 +376,21 @@ describe("the Bots page", () => {
     // 4. Refuse archive with a stale runId.
     await expect(rpc(t, "archive", { botId: "c1", runId: "r99" })).rejects.toThrow(/conversation changed/i);
 
-    // 5. Idle bot archives cleanly without calling native threads.archive.
+    // Refusals never touch the native thread. SDK failures leave the bot retryable.
+    expect(t.archived).toEqual([]);
+    t.failures.archive = true;
+    await expect(rpc(t, "archive", { botId: "c1" })).rejects.toThrow("archive failed");
+    expect((await room(t)).archivedAt).toBeNull();
+    t.failures.archive = false;
     const archived = await rpc(t, "archive", { botId: "c1", runId: "r1" }) as { botId: string; archivedAt: number; changed: boolean };
     expect(archived).toMatchObject({ botId: "c1", changed: true });
     expect(archived.archivedAt).toBeGreaterThan(0);
-    expect(t.archived).not.toContain(bot);
+    expect(t.archived).toEqual([bot]);
 
     // Idempotent second archive preserves timestamp.
     expect(await rpc(t, "archive", { botId: "c1" })).toMatchObject({ botId: "c1", archivedAt: archived.archivedAt, changed: false });
+
+    expect(t.archived).toEqual([bot]);
 
     // Card stays in bots() with archivedAt so sidebar keeps raw threadId reserved.
     expect(await rpc(t, "bots", {})).toMatchObject([{ id: "c1", threadId: bot, archivedAt: archived.archivedAt, needs: 0, working: false }]);
@@ -397,7 +412,14 @@ describe("the Bots page", () => {
     expect((await t.harness.behavior.runCli(["list", "--archived"], {})).stdout).toMatch(/c1\s+\[archived\]\s+Release Engineer/);
     expect((await t.harness.behavior.runCli(["hint", "r1", "Try again"], {})).exitCode).not.toBe(0);
     expect((await t.harness.behavior.runCli(["goal", "r1", "Reopen work"], {})).exitCode).not.toBe(0);
+    t.failures.unarchive = true;
+    await expect(rpc(t, "restore", { botId: "c1" })).rejects.toThrow("restore failed");
+    expect((await room(t)).archivedAt).toBe(archived.archivedAt);
+    t.failures.unarchive = false;
     expect((await t.harness.behavior.runCli(["restore", "r1"], {})).stdout).toMatch(/Restored bot c1/);
+
+    expect(await rpc(t, "restore", { botId: "c1" })).toMatchObject({ changed: false });
+    expect(t.unarchived).toEqual([bot]);
 
     // Reload preserves restored state, and normal chat/config works again.
     await t.reload();
@@ -411,7 +433,7 @@ describe("the Bots page", () => {
     expect((await t.harness.behavior.runCli(["archive", "c1"], {})).exitCode).not.toBe(0);
     await rpc(t, "cancel", { runId: "r2" });
     expect((await t.harness.behavior.runCli(["archive", "c1"], {})).stdout).toMatch(/Archived bot c1/);
-    expect(t.archived).not.toContain(bot);
+    expect(t.archived).toEqual([bot, bot]);
   });
 
   it("handles conversation and fresh work on the same bot, with one send and no stale grants", async () => {

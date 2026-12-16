@@ -26,7 +26,7 @@ Only the bot can commit on the current branch after review passes. It makes one 
 - Reply to a message to quote it. Answer questions in chat or open **Needs you** for suggested options. Open a linked BB request to handle a tool approval.
 - Chat shows your messages and the lead’s replies. Open **Board** for crew progress, evidence, and the review. Click a crew member's title to inspect their thread.
 - Choose **Stop work** to stop the crew. Changes already applied stay in your checkout. Send another message whenever you're ready.
-- Choose **Archive** on an idle bot in **All bots** or the conversation header to move it out of the active list. Conversations, threads, checkouts, and history stay intact. Bots refuses to archive a bot with active work or pending requests. Open **Archived** in the sidebar or **All bots** to inspect or restore an archived bot.
+- Choose **Archive** on an idle bot in **All bots** or the conversation header to move it out of the active list. BB archives the current thread with the bot and restores both together. You can still read the conversation history while the bot is archived. Bots refuses to archive a bot with active work or pending requests. Open **Archived** in the sidebar or **All bots** to inspect or restore an archived bot.
 
 Use a Git repository root on the BB server with at least one commit. Remote machines, temporary worker environments, and project subdirectories cannot host a bot. Every worker and reviewer gets a separate managed worktree. Bots brings in current changes as Git patches. Ignored files stay out. Only supply explicit paths for required read-only inputs.
 
