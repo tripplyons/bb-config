@@ -43,6 +43,7 @@ Then install the Antigravity CLI with `brew install --cask antigravity-cli` and 
 - `bb-plugin-auto-compact/` compacts idle threads across all models at `autoCompactTokens` (default `200000`).
 - `bb-plugin-auto-sidebar/`: replaces the sidebar thread list with automatic **Working**, **Active**, and **Archived** sections, with no manual folders.
 - [Bots](bb-plugin-bots/README.md) adds named bots above the threads in Auto Sidebar. Message a bot to ask questions, change its settings, or give it work. Workers coordinate directly in isolated Git worktrees. A separate reviewer checks the integrated result. The plugin includes the `$bots` setup skill.
+- [Socratic Tutor](bb-plugin-socratic-tutor/README.md) pairs interactive inline-vis experiments with native question cards, hints, and skill progress in chat.
 - `bb-plugin-thread-graph/`: draws every active thread as a force-directed graph.
 
 BB displays one thread list at a time. The saved provider, `bots/threads`, uses the same thread rows, section state, and actions as Auto Sidebar. Switch to `auto-sidebar/auto-sidebar` in Appearance to show just the threads.
