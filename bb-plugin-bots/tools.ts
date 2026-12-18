@@ -5,6 +5,7 @@ import { z } from "zod";
 import { randomUUID } from "node:crypto";
 import { BoardError, clip, oneLine } from "./board.js";
 import * as git from "./git.js";
+import { OutlineError } from "./outline.js";
 import { DATA_NOTICE, renderNode, renderOverview } from "./prompts.js";
 import { errorResult, message } from "./shared.js";
 import { startSchema } from "./schemas.js";
@@ -43,7 +44,7 @@ export function createTools(rt: Runtime): ToolsApi {
         try {
           return await spec.execute(params as z.output<S>, { threadId: ctx.threadId, projectId: ctx.projectId });
         } catch (error) {
-          if (error instanceof BoardError || error instanceof git.GitError) return errorResult(error.message);
+          if (error instanceof OutlineError || error instanceof BoardError || error instanceof git.GitError) return errorResult(error.message);
           throw error;
         }
       },

@@ -388,3 +388,36 @@
   border-radius: 50%;
   background: var(--primary);
 }
+
+/* Shared outline */
+.bots-drawer[aria-label="Outline"] { flex-basis: min(30rem, 47%); }
+.bots-outline { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.bots-outline-bar {
+  display: grid; gap: .5rem; padding: .65rem .75rem; border-bottom: 1px solid var(--bots-line);
+  max-height: 60%; overflow-y: auto; flex-shrink: 0;
+}
+.bots-branches { flex: 1; overflow: auto; padding: .6rem .75rem 2rem; }
+.bots-branches nav { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .4rem; }
+.bots-branches nav button {
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--primary); font-size: var(--bots-small);
+}
+.bots-branches nav button::after { content: " /"; color: var(--muted-foreground); }
+.bots-topic { display: flex; align-items: baseline; border-radius: var(--bots-radius); }
+.bots-topic:hover, .bots-topic:focus-within { background: var(--bots-fill); }
+.bots-topic > .bots-btn { align-self: flex-start; }
+.bots-topic-text {
+  flex: 1; min-width: 0; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere;
+  line-height: 1.5; padding: .3rem .25rem; color: var(--foreground);
+}
+.bots-topic-text.line-through { color: var(--muted-foreground); }
+.bots-topic small { font-size: var(--bots-meta); margin-inline: .25rem; }
+.bots-dot { width: 1.25rem; font-size: 1rem; line-height: 1.25; color: var(--muted-foreground); }
+.bots-dot:hover { color: var(--primary); }
+.bots-indent { margin-left: .85rem; border-left: 1px solid var(--bots-line); }
+.bots-branches li > :is(.bots-decision, .bots-answer) { margin: .2rem 0 .35rem 1rem; max-width: calc(100% - 1rem); }
+.bots-topic-editor { display: grid; gap: .4rem; min-width: 0; overflow-wrap: anywhere; }
+.bots-topic-editor textarea { field-sizing: content; max-height: 9rem; }
+.bots-topic-actions { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; margin-bottom: .35rem; }
+.bots-crew-details { margin-top: .75rem; padding-top: .5rem; border-top: 1px solid var(--bots-line); }
+.bots-crew-details > summary { font-weight: 500; padding: .25rem; }

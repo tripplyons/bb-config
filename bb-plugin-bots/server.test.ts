@@ -292,6 +292,55 @@ describe("the Bots page", () => {
   const room = async (t: T) => t.harness.behavior.callRpc("room", { botId: "c1" }) as Promise<Room>;
   const rpc = (t: T, method: string, input: unknown) => t.harness.behavior.callRpc(method, input);
 
+  it("keeps outline drafts private through reload, failures and thread changes", async () => {
+    const t = await setup();
+    const bot = await startRun(t);
+    const botId = "c1";
+    const edit = { op: "add", parent: null, text: "Investigate startup" };
+    const save = (version: number) => rpc(t, "editOutline", { botId, version, edit });
+    expect(await save(0)).toMatchObject({ version: 1, pending: [1] });
+    await expect(save(0)).rejects.toThrow(/changed/);
+    expect(t.sends).toHaveLength(0);
+    await t.reload();
+    expect((await room(t)).outline.items[0]?.text).toBe(edit.text);
+    expect(JSON.parse(text(await t.call("bots_outline", {}, bot)))).toEqual({ revision: 0, full: true, items: [], nextOffset: null });
+    t.failures.send = true;
+    await expect(rpc(t, "say", { botId, request: message("Review it") })).rejects.toThrow("offline");
+    expect((await room(t)).outline.pending).toEqual([1]);
+    t.failures.send = false;
+    await rpc(t, "say", { botId, request: message("What do you think?") });
+    expect(t.sends.at(-1)?.input[1]).toMatchObject({ visibility: "agent-only", text: expect.stringContaining(edit.text) });
+    expect((await room(t)).outline.pending).toEqual([]);
+    await expect(rpc(t, "say", { botId, outlineVersion: 1, request: message("Review it") })).rejects.toThrow(/changed/);
+    await rpc(t, "say", { botId, request: message("Another question") });
+    expect(JSON.stringify(t.sends.at(-1))).not.toContain(edit.text);
+    const update = { revision: 1, edit: { op: "add", text: "Timing", parent: 1 } };
+    expect(JSON.parse(text(await t.call("bots_edit_outline", update, bot)))).toEqual({ revision: 2, id: 2 });
+    expect(isError(await t.call("bots_edit_outline", update, bot))).toBe(true);
+    expect(isError(await t.call("bots_ask_user", { topicId: 99, question: "Where?" }, bot))).toBe(true);
+    await t.call("bots_ask_user", { topicId: 2, question: "Which timer?" }, bot);
+    expect((await room(t)).board.nodes).toContainEqual(expect.objectContaining({ data: expect.objectContaining({ topicId: 2 }) }));
+    await rpc(t, "configure", { runId: "r1", changes: { freshThread: true } });
+    expect(isError(await t.call("bots_outline", {}, bot))).toBe(true);
+    expect(JSON.parse(text(await t.call("bots_outline", { since: 1 }, "thr_2")))).toMatchObject({
+      revision: 2, full: false, items: [{ id: 2, parent: 1, text: "Timing", by: "bot" }],
+    });
+    const other = await startRun(t);
+    expect(JSON.parse(text(await t.call("bots_outline", {}, other))).items).toEqual([]);
+    expect(isError(await t.call("bots_edit_outline", { ...update, revision: 0 }, other))).toBe(true);
+    await save(3);
+    const discarded = await rpc(t, "editOutline", { botId, version: 4, edit: { op: "discard" } });
+    expect(discarded).toMatchObject({ version: 5, pending: [], items: [{ text: edit.text }, { text: "Timing" }] });
+    await save(5);
+    await rpc(t, "say", { botId, outlineVersion: 6, request: message("Review my outline changes.") });
+    expect(t.sends.at(-1)?.threadId).toBe("thr_2");
+    expect((await room(t)).outline.pending).toEqual([]);
+    await rpc(t, "cancel", { runId: "r1" });
+    await rpc(t, "archive", { botId });
+    await expect(save(7)).rejects.toThrow(/archived/);
+    expect((await room(t)).outline.items).toHaveLength(3);
+  });
+
   it("prepares from a thread without launching and rejects unsupported checkouts", async () => {
     const t = await setup();
     const result = text(await t.call("bots_prepare", { name: "Release Engineer", request: "Make this green" }, "thr_origin"));
@@ -474,6 +523,61 @@ describe("the Bots page", () => {
     expect(isError(await t.call("bots_finish_run", {status:"complete",summary:"Done."},bot))).toBe(true);
   });
 
+  it("routes an empty Outline to this bot's history after reload without starting a new job", async () => {
+    const t = await setup();
+    const bot = await startRun(t);
+    const other = await startRun(t);
+    await t.call("bots_post", { text: "Unrelated release notes" }, other);
+    await t.call("bots_finish_run", { status: "blocked", summary: "Need more samples" }, bot);
+    await t.idle(bot, "Cold startup took 5 seconds.");
+    await t.reload();
+    const say = (text: string) => rpc(t, "say", { botId: "c1", request: message(text) });
+    await say("Organize the outline");
+    const guidance = t.sends.at(-1)!.input.at(-1)!;
+    expect(guidance).toMatchObject({ visibility: "agent-only" });
+    expect(guidance.text).toContain("0 shared topics");
+    expect(guidance.text).toContain("Read bots_outline first");
+    expect(guidance.text).toContain("bots_edit_outline");
+    expect(guidance.text).toContain("Need more samples");
+    expect(guidance.text).toContain("Cold startup took 5 seconds");
+    expect(guidance.text).not.toMatch(/bots_set_goals|bots_dispatch|Unrelated release notes/);
+    const attempted = await t.call("bots_set_goals", { add: ["Edit docs"] }, bot);
+    expect(isError(attempted)).toBe(true);
+    expect(text(attempted)).toContain("bots_edit_outline");
+    expect(isError(await t.call("bots_dispatch", { intents: [{ summary: "Edit docs", writes: ["docs/RESULTS.md"] }] }, bot))).toBe(true);
+    expect(t.spawns).toHaveLength(2);
+    expect(isError(await t.call("bots_edit_outline", { revision: 0, edit: { op: "add", parent: null, text: "Startup" } }, bot))).toBe(false);
+    expect((await room(t)).board.run.id).toBe("r1");
+    expect(text(await t.call("bots_overview", {}, bot))).toContain("Bots Outline revision 1");
+    await say("Organize the outline in docs/RESULTS.md");
+    expect(t.sends.at(-1)!.input.at(-1)!.text).toContain("bots_set_goals");
+    expect(isError(await t.call("bots_set_goals", { add: ["Edit docs"] }, bot))).toBe(false);
+    expect((await room(t)).board.run.request).toBe("Organize the outline in docs/RESULTS.md");
+  });
+
+  it("provides outline guidance at launch and during work without exposing unsent topics", async () => {
+    const t = await setup();
+    const data = launch();
+    data.composer.input[0].text = "Organize the outline";
+    const { threadId } = await rpc(t, "launch", data) as { threadId: string };
+    expect(t.spawns[0].prompt).toContain("Read bots_outline first");
+    expect(t.spawns[0].prompt).not.toContain("bots_dispatch");
+    expect((await t.configure(threadId)).instructions).toContain("built-in Outline");
+    expect(isError(await t.call("bots_set_goals", { add: ["Edit docs"] }, threadId))).toBe(true);
+    expect(isError(await t.call("bots_dispatch", { intents: [{ summary: "Edit docs", writes: ["README.md"] }] }, threadId))).toBe(true);
+    await rpc(t, "say", { botId: "c1", request: message("Organize the outline from our chat.") });
+    expect(t.sends.at(-1)!.input.at(-1)!.text).toContain("Read bots_outline first");
+    await rpc(t, "editOutline", { botId: "c1", version: 0, edit: { op: "add", text: "Quiet draft", parent: null } });
+    const overview = text(await t.call("bots_overview", {}, threadId));
+    expect(overview).toContain("0 shared topics");
+    expect(overview).not.toContain("Quiet draft");
+    await rpc(t, "say", { botId: "c1", outlineVersion: 1, request: message("Read my outline changes") });
+    expect(t.sends.at(-1)!.input.at(-1)!.text).toContain("without reorganizing");
+    expect(isError(await t.call("bots_set_goals", { add: ["Edit docs"] }, threadId))).toBe(true);
+    await rpc(t, "say", { botId: "c1", request: message("Edit README.md") });
+    expect(isError(await t.call("bots_set_goals", { add: ["Edit docs"] }, threadId))).toBe(false);
+  });
+
   it("preserves read-only investigation guidance for an idle bot follow-up", async () => {
     const t = await setup();
     await startRun(t);
@@ -546,11 +650,17 @@ describe("the Bots page", () => {
     await ask("What changed?");
     await t.idle(bot, "I documented the build.");
     expect(t.spawns).toHaveLength(3);
+    await rpc(t, "editOutline", { botId: "c1", version: 0, edit: { op: "add", text: "Build", parent: null } });
     await ask("Document the test command too.");
+    await t.call("bots_ask_user", { topicId: 1, question: "Include commands?" }, bot);
+    const q = (await room(t)).board.nodes.find(n => n.data.topicId === 1)!;
+    await rpc(t, "answer", { runId: "r1", answers: [{ questionId: q.id, revision: 1, answer: "Yes" }] });
     await ask("Use npm.");
     await t.call("bots_post", {text:"Checking the test command."}, bot);
     expect(isError(await t.call("bots_set_goals", {add:["Explain how to run tests"]}, bot))).toBe(false);
     expect((await room(t)).board.run.request).toBe("Document the test command too.\n\nUse npm.");
+    expect((await room(t)).outline.items[0].text).toBe("Build");
+    expect((await room(t)).earlierDecisions).toMatchObject([{ id: q.id, data: { topicId: 1, answer: "Yes" } }]);
     await check("thr_4","thr_5","Test with npm test.\n");
     const state = await room(t);
     expect(state.board.run).toMatchObject({status:"complete",botThreadId:bot});
@@ -1741,7 +1851,7 @@ describe("bots crew coordination", () => {
     expect(delivered.input[0]!.text).toContain("GET /v2/items");
     expect(delivered.input[0]!.text).toContain("not an instruction");
     expect(delivered.input[0]!.text).toContain(`bots_message({ toIntent: ${client}, message: "..." })`);
-    // The bot is not woken, but its overview and the Board tab show the message.
+    // The bot is not woken, but its overview and Crew details show the message.
     expect(t.sends.filter((s) => s.threadId === bot)).toHaveLength(0);
     expect(text(await t.call("bots_overview", {}, bot))).toContain(`intent #${client} to intent #${server}: I call the route`);
     const view = (await t.harness.behavior.callRpc("board", { threadId: bot })) as BoardView;

@@ -127,7 +127,11 @@ export function createBots(rt: Runtime): BotsApi {
     return rt.withRunLock(previous.id, async () => {
       const current = await rt.requireBot(threadId, { finished: true });
       if (current.status === "running") return current;
-      const pending = board.pendingMessages(current.id);
+      const messages = board.pendingMessages(current.id);
+      if (messages.at(-1)?.data.outlineOnly) {
+        throw new BoardError("This request is for the Bots Outline. Use bots_outline and bots_edit_outline directly. Do not start a job.");
+      }
+      const pending = messages.filter(m => !m.data.outlineOnly);
       const last = pending.at(-1);
       if (!last) {
         if (current.status === "canceled") throw new BoardError("Work was canceled by the user. Wait for a new message.");
@@ -168,7 +172,7 @@ export function createBots(rt: Runtime): BotsApi {
         ...(settings.permissionMode ? { permissionMode: settings.permissionMode } : {}),
         pluginMetadata: { role: "bot", runId: run.id, transfer },
         prompt: [
-          `[Bots] You are ${settings.name}. Take over from @thread:${old}. Read bots_overview for the latest state.`,
+          `[Bots] You are ${settings.name}. Take over from @thread:${old}. Read bots_overview and bots_outline for the latest state.`,
           run.status === "running" ? "Continue the current work. Keep running workers and existing decisions." : "Continue this conversation. Do not restart earlier work.",
           settings.instructions, recent, clip(renderOverview(board, { ...run, settings }, Date.now(), { role: "bot" }), 18000),
         ].join("\n\n"),

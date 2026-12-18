@@ -21,10 +21,21 @@ Open the gear in the chat header. You can also say "Limit the crew to two people
 
 Only the bot can commit on the current branch after review passes. It makes one commit by default. Ask for separate commits in chat, for example "Commit the fix and tests separately." That request covers the full series. The approval expires when work ends or stops. You can grant or revoke it in settings or by explicit instruction in chat. This is an instruction to the agent. BB's tool approval mode still applies. Neither setting grants permission to push or deploy.
 
+## Work in the outline
+
+Open **Outline** in the conversation header. Each bot keeps one outline across jobs and thread changes. On an empty outline, choose **Organize from chat** to ask the bot to group prior results, decisions and open questions. You can also say "Organize the outline" in chat. Name the file explicitly when you want a document edited. You and the lead bot can edit it. Workers and reviewers do not get the outline tools.
+
+1. Choose **Add topic** or the **+** beside a topic to add a child. Press **Enter** to save and keep adding siblings. **Tab** nests a topic under the previous one. **Shift+Tab** moves it out one level.
+2. Select a topic's text to edit, complete, or move it. Keep higher priorities at the top. Move children before removing a topic.
+3. Collapse a branch with its arrow. Select the dot to focus on that branch. Use the path above it to go back. Search includes parent topics and looks inside collapsed branches.
+4. Choose **Save** to keep a private draft. The next chat message you send in Bots includes all saved changes for that bot. **Send changes** shares them without waiting for another message. **Discard** clears all unsent edits. The bot sees only shared topics. Its edits appear immediately.
+
+For example, ask "Keep a topic for startup time. Put the latest timing under it and ask me there when you need a target." Choose a question under the topic to answer it. **Send answer** delivers a decision immediately through **Needs you**. It leaves your outline edits private. The outline also shows the 50 most recent answers linked to topics from earlier jobs. To request work or grant permission, use chat.
+
 ## Follow the work
 
 - Reply to a message to quote it. Answer questions in chat or open **Needs you** for suggested options. Open a linked BB request to handle a tool approval.
-- Chat shows your messages and the lead’s replies. Open **Board** for crew progress, evidence, and the review. Click a crew member's title to inspect their thread.
+- Chat shows your messages and the lead’s replies. Open **Outline** and expand **Crew details** for progress, evidence, and the review. Click a crew member's title to inspect their thread.
 - Choose **Stop work** to stop the crew. Changes already applied stay in your checkout. Send another message whenever you're ready.
 - Choose **Archive** on an idle bot in **All bots** or the conversation header to move it out of the active list. BB archives the current thread with the bot and restores both together. You can still read the conversation history while the bot is archived. Bots refuses to archive a bot with active work or pending requests. Open **Archived** in the sidebar or **All bots** to inspect or restore an archived bot.
 

@@ -1,4 +1,4 @@
-// Shared board details for the Bots page and the bot, worker and review tabs.
+// Live crew details under the conversation outline.
 
 import {
   experimental_DetailRow as DetailRow,
@@ -6,18 +6,11 @@ import {
   experimental_InfoList as InfoList,
   experimental_InfoListRow as InfoListRow,
   experimental_InfoSection as InfoSection,
-  experimental_useRpcQuery as useRpcQuery,
   useBbNavigate,
 } from "@get-bb/plugin-sdk/app";
 import type { ReactNode } from "react";
-import { rpcContract, type BoardView, type NodeView } from "./rpc";
+import type { BoardView, NodeView } from "./rpc";
 import { ago, cap, costOf, minutes, source, span, tokenCount } from "./format";
-
-export const TAB_ID = "board";
-
-export function useBoard(threadId: string) {
-  return useRpcQuery({ contract: rpcContract, method: "board", input: { threadId } });
-}
 
 // ---------------------------------------------------------------- helpers
 
@@ -120,7 +113,7 @@ function Empty({ children }: { children: ReactNode }) {
 
 // ---------------------------------------------------------------- header
 
-function Header({ view, threadId }: { view: BoardView; threadId: string }) {
+function Header({ view }: { view: BoardView }) {
   const { run } = view;
   const navigate = useBbNavigate();
   const goals = view.nodes.filter((n) => n.kind === "goal");
@@ -150,11 +143,10 @@ function Header({ view, threadId }: { view: BoardView; threadId: string }) {
           {goals.length ? `${met} of ${goals.length} goals met` : "No goals yet"}
         </p>
       </div>
-      {threadId && <button type="button" className="rounded text-xs font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => navigate.toPluginPanel("chat", { subPath: run.botId })}>Open in Bots</button>}
       {run.summary && <Muted>{run.summary}</Muted>}
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span className="min-w-0 flex-1">{role}</span>
-        {run.botThreadId && run.botThreadId !== threadId && (
+        {run.botThreadId && (
           <button type="button" className="shrink-0 rounded text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" onClick={() => navigate.toThread(run.botThreadId!)}>
             Open bot
           </button>
@@ -510,24 +502,14 @@ function CompactList({ label, items, context, trailing }: { label: string; items
   );
 }
 
-// ---------------------------------------------------------------- tab
-
-export function BoardTab({ threadId }: { threadId: string }) {
-  const { data, error, isLoading } = useBoard(threadId);
-  if (isLoading) return <div className="p-4 text-xs text-muted-foreground">Loading the board…</div>;
-  if (error && !data) return <div className="p-4 text-xs text-destructive">Could not load the board: {error.message}</div>;
-  if (!data) return <div className="p-4 text-xs text-muted-foreground">This thread is not part of a Bots run.</div>;
-  return <BoardContent data={data} threadId={threadId} />;
-}
-
-export function BoardContent({ data, threadId = "" }: { data: BoardView; threadId?: string }) {
+export function CrewDetails({ data }: { data: BoardView }) {
   const of = (kind: NodeView["kind"]) => data.nodes.filter((n) => n.kind === kind);
   const newestFirst = (kind: NodeView["kind"]) => of(kind).reverse();
   const goals = of("goal");
   const facts = data.facts;
   return (
-    <div className="flex h-full flex-col gap-5 overflow-y-auto px-2 py-3">
-      <Header view={data} threadId={threadId} />
+    <div className="flex flex-col gap-5 px-2 py-3">
+      <Header view={data} />
       <Questions questions={of("question")} />
       <Goals goals={goals} />
       <Intents intents={of("intent")} highlight={data.nodeId} />

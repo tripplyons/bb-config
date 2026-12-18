@@ -10,6 +10,7 @@
 //   proves        fact/hint → goal
 //   depends_on    intent → intent      (the downstream intent waits for it)
 
+import { emptyOutline, outlineState, type OutlineState } from "./outline.js";
 import type Database from "better-sqlite3";
 import { defaultBotTitle } from "./titles.js";
 import { intentTimes, type IntentTimes } from "./format.js";
@@ -147,6 +148,7 @@ export const MIGRATIONS: string[] = [
     bot_id TEXT PRIMARY KEY,
     archived_at INTEGER NOT NULL
   )`,
+  `CREATE TABLE outlines (bot_id TEXT PRIMARY KEY, state TEXT NOT NULL)`,
 ];
 
 // ---------------------------------------------------------------- types
@@ -658,6 +660,16 @@ export class Board {
     private readonly now: () => number = () => Date.now(),
   ) {}
 
+  outline(botId: string): OutlineState {
+    const row = this.db.prepare("SELECT state FROM outlines WHERE bot_id = ?").get(botId) as { state: string } | undefined;
+    return row ? outlineState.parse(JSON.parse(row.state)) : emptyOutline();
+  }
+
+  saveOutline(run: Run, state: OutlineState) {
+    this.db.prepare("INSERT OR REPLACE INTO outlines (bot_id, state) VALUES (?, ?)").run(run.botId, JSON.stringify(state));
+    this.onChange?.(run.id);
+  }
+
   private changed(runId: string): void {
     this.db.prepare("UPDATE runs SET updated_at = ? WHERE id = ?").run(this.now(), runId);
     this.onChange?.(runId);
@@ -720,9 +732,13 @@ export class Board {
     return run;
   }
 
-  listRuns(filter: { projectId?: string; includeFinished?: boolean; limit?: number }): Run[] {
+  listRuns(filter: { botId?: string; projectId?: string; includeFinished?: boolean; limit?: number }): Run[] {
     const where: string[] = [];
     const args: unknown[] = [];
+    if (filter.botId) {
+      where.push("bot_id = ?");
+      args.push(filter.botId);
+    }
     if (filter.projectId) {
       where.push(`project_id = ?`);
       args.push(filter.projectId);
@@ -779,6 +795,15 @@ export class Board {
     const result = this.db.prepare("DELETE FROM archived_bots WHERE bot_id = ?").run(key);
     if (result.changes > 0) this.onChange?.(run.id);
     return { run, changed: result.changes > 0 };
+  }
+
+  // Prior decisions are context only. Never route an answer to an old job.
+  earlierDecisions(run: Run): BoardNode[] {
+    const rows = this.db.prepare(`SELECT n.* FROM nodes n JOIN runs r ON r.id = n.run_id
+      WHERE r.bot_id = ? AND r.id <> ? AND n.kind = 'question' AND n.status = 'answered'
+      AND json_extract(n.data, '$.audience') = 'user' AND json_extract(n.data, '$.topicId') IS NOT NULL
+      ORDER BY n.updated_at DESC, n.id DESC LIMIT 50`).all(run.botId, run.id) as Row[];
+    return rows.reverse().map(toNode);
   }
 
   // The chat outlives individual work and model changes. Page only visible

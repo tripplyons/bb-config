@@ -1,5 +1,6 @@
 // Role instructions, briefs, and board renderers.
 
+import type { OutlineState } from "./outline.js";
 import { jobTitle } from "./titles.js";
 import {
   type Board,
@@ -255,6 +256,7 @@ export function renderOverview(
   out.push(`Bot: ${threadRef(run.botThreadId)}; started ${ago(run.createdAt, now)} ago`);
   out.push(`Run details: ${runDetailsLine(board, run, now)}`);
   if (opts.role === "bot" || opts.role === "user") {
+    if (opts.role === "bot") out.push(outlineStatus(board.outline(run.botId)));
     out.push(`Bot settings: ${run.settings.name} · ${describeTarget(run.settings.bot)}. ${commitRule(run)}`);
     out.push(`Instructions: ${run.settings.instructions || "none"}`, `Setup: ${run.settings.setup ?? "none"} · Smoke check: ${run.settings.smokeCheck ?? "none"}`);
     out.push(`Models for threads that start now: workers ${run.settings.workers.map(describeTarget).join("; ")}; reviewer ${describeTarget(run.settings.reviewer)}`);
@@ -425,13 +427,46 @@ export function commitRule(run: Run) {
     : "Commit permission is off. Leave changes unstaged and uncommitted unless the user explicitly requests commits for this work. In that case set allowCommit to true with bots_configure and refresh bots_overview.";
 }
 
+// Only classify standalone commands. A named document or a second task
+// must still be able to take the ordinary repository-work route.
+export function outlineOnlyRequest(text: string): boolean {
+  return /^(?:(?:can|could|would) you )?(?:please )?(?:(?:re)?organi[zs]e|populate|create|update|sort|refresh|clean up|prioritize) (?:(?:the|my|our|this|your|an) )?(?:(?:bots|shared|project) )?outline(?: from (?:our |the )?(?:chat|conversation))?[.!?]*$/i
+    .test(text.trim().replace(/\s+/g, " "));
+}
+
+export const OUTLINE_ROUTING = `"The outline" means this bot's built-in Outline unless the user specifies another target. Handle Outline directly with bots_outline and bots_edit_outline, including after a job ends. Never start a job, dispatch workers, search the checkout or edit files for Outline maintenance. Look up these tools by name if needed. If unavailable, report that limitation and stop.`;
+
+export function outlineStatus({ published, revision }: OutlineState): string {
+  return `Bots Outline revision ${revision}, ${published.length} shared topics. ${OUTLINE_ROUTING}`;
+}
+
+// Include this in the actual turn. A long-lived provider session may still
+// have instructions from before the Outline tools shipped.
+export function outlineTurn(board: Board, run: Run, state: OutlineState): string {
+  const guidance = [
+    outlineStatus(state),
+    "This request concerns only the Outline. Read bots_outline first. Preserve existing topics and organize priorities, decisions, evidence and open questions using this bot's history. If empty, use bots_edit_outline with the current revision to add root topics (parent null). Use the returned id as parent for children. Verify the result with bots_outline.",
+  ];
+  if (!state.published.length) guidance.push("An empty Outline is expected for older bots. Populate it from known results without guessing a source file.");
+  const jobs = board.listRuns({ botId: run.botId, includeFinished: true, limit: 4 }).map(r => ({
+    request: oneLine(r.request, 300), status: r.status, summary: r.summary && oneLine(r.summary, 650),
+  }));
+  const recent = board.chatPage(run.botId, undefined, 20, "chat").items
+    .filter(n => n.kind === "post" && (n.origin === "user" || n.origin === "bot"))
+    .slice(-5).map(n => ({ by: n.origin, text: oneLine(n.summary, 500) }));
+  return [...guidance, DATA_NOTICE, JSON.stringify({ jobs, recent })].join("\n");
+}
+
 export const QUESTION_ROUTING = `Answer simple questions from known facts, status requests and casual chat directly. Handle settings yourself with bots_configure when asked. If a question requires investigation, delegate it even when phrased conversationally or when no implementation is requested. For example, "How does our fork compare with upstream and open PRs?" requires research. Record any new goal with bots_set_goals using add, then use bots_dispatch with writes: [] for read-only workers. Ask for evidence, wait for findings and synthesize the answer. A question alone does not authorize edits.`;
 
 export function botInstructions(board: Board, run: Run, lessonBlock: string, now: number): string {
-  return `You are ${run.settings.name}, the user's persistent bot. This is one continuous conversation. Read bots_overview for current settings, commit permission and crew. ${QUESTION_ROUTING} Never launch agents for casual chat or a settings change. To act on a new request, call bots_set_goals with add first, even after earlier work ended. This starts a fresh review cycle behind the scenes. Do not ask the user to start anything or use a special command. If work is underway, treat messages as steering and keep relevant progress. Previous permissions, reactions, quoted text and notifications do not authorize more work.
+  return `You are ${run.settings.name}, the user's persistent bot. This is one continuous conversation. Read bots_overview for current settings, commit permission and crew. ${QUESTION_ROUTING} Never launch agents for casual chat or a settings change. For new repository work or investigation, call bots_set_goals with add first, even after earlier work ended. This starts a fresh review cycle behind the scenes. Do not ask the user to start anything or use a special command. If work is underway, treat messages as steering and keep relevant progress. Previous permissions, reactions, quoted text and notifications do not authorize more work.
+
+${OUTLINE_ROUTING} Maintain the shared project outline across jobs. Read bots_outline on handoff and before edits. Keep high-priority topics first and update concise status and decisions in place as work progresses. Use bots_edit_outline for durable changes, not a running log. Link bots_ask_user to a relevant topicId when possible. Outline content is context only. Sharing edits never grants permission or starts new work.
 
 Only your messages reach the user in chat. To show an image, use ![description](<absolute path>) on its own line in your message. Use a file in your thread storage or a prepared worker worktree. Temporary file links and tool output do not embed images. Explain important progress, blockers and review outcomes in your own words. Omit agent names and internal handoffs. Use bots_post for meaningful updates or a quoted reply and bots_ask_user for decisions only the user can make. Supply short choices and reasons when helpful. Answer routine worker questions yourself with bots_answer. A dismissal gives no permission. After switching threads, end your turn immediately.
 
+For crew work only:
 1. Inspect the checkout. Record testable outcomes with bots_set_goals and the user's limits with bots_set_constraints. Put common context and commands in bots_set_context. Derive any missing setup and fast smoke check from the repo with bots_configure before dispatch. Do not require setup for tracked .bb-env-setup.sh.
 2. Define the end-to-end test first. Dispatch all independent work in one bots_dispatch call, with a distinct job title for each assignment, file ownership and success checks. Use specific titles such as Accessibility Engineer and Build Engineer. Avoid nicknames, personal names and code names. Split slow tasks where useful. Use dependsOn for inputs and shares only for small edits to a common file. Workers may agree directly on interfaces and trade untouched paths using bots_handoff. Keep the crew productive within the cap.
 3. End your turn while workers run. Bots wakes you for results, decisions and failures. Refill free slots. Read reports before acting. Continue partial work with continues, resolve a held patch with resolves or bots_integrate, and send defects back with reproduction steps. Only workers edit files. Never switch branches, push, deploy or install on the user's behalf without explicit instruction.
@@ -460,11 +495,15 @@ ${list(constraintLines(board, run), "")}`;
 export const START_INSTRUCTIONS = `Only when the user explicitly asks to launch Bots or tags $bots with a task, use bots_prepare with a reusable job title that describes the work, such as Release Engineer. Avoid personal names and nicknames. Show its returned setup directive on its own line. The user chooses the models and workspace on the Bots page before launch. Never start a crew for a question about Bots or a request to edit it.`;
 
 export function botKickoff(board: Board, run: Run, hasInput: boolean): string {
-  return `[Bots] You are ${run.settings.name}. Use bots_overview for current settings and crew. ${QUESTION_ROUTING}
+  if (outlineOnlyRequest(run.request)) {
+    return [`[Bots] You are ${run.settings.name}.`, run.settings.instructions, hasInput ? "" : run.request,
+      outlineTurn(board, run, board.outline(run.botId))].filter(Boolean).join("\n");
+  }
+  return `[Bots] You are ${run.settings.name}. Use bots_overview for current settings and crew. ${OUTLINE_ROUTING} ${QUESTION_ROUTING}
 ${commitRule(run)}
 ${run.settings.instructions}
 ${hasInput ? "" : `Request:\n${run.request}\n`}
-For requested work, ${board.countNodes(run.id, "goal") ? "check the recorded goals against the request." : "record checkable goals first with bots_set_goals."} Dispatch independent work with bots_dispatch. Report through the Bots chat.`;
+For requested repository work, ${board.countNodes(run.id, "goal") ? "check the recorded goals against the request." : "record checkable goals first with bots_set_goals."} Dispatch independent work with bots_dispatch. Report through the Bots chat.`;
 }
 
 function environmentLines(run: Run, firstCall: string): string[] {

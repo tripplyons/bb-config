@@ -2,6 +2,7 @@
 // dependency-free contract helper and zod, so the app can bundle it.
 
 import { defineRpcContract, type FollowUpRequest, type NewThreadRequest } from "@get-bb/plugin-sdk";
+import { outlineEdit, outlineView } from "./outline";
 import { z } from "zod";
 import { answerSchema, configureSchema, permissionSchema, startSchema, targetSchema } from "./schemas";
 
@@ -152,6 +153,8 @@ const card = z.object({
 export type Card = z.infer<typeof card>;
 const room = z.object({
   board: boardView,
+  outline: outlineView,
+  earlierDecisions: z.array(nodeView),
   timeline,
   name: key, instructions: z.string(), checkout: z.string(), allowCommit: z.boolean(),
   archivedAt: z.number().nullable(),
@@ -174,9 +177,13 @@ export const rpcContract = defineRpcContract({
     input: z.object({ botId, before: z.number().int().positive() }).strict(),
     output: timeline,
   },
+  editOutline: {
+    input: z.object({ botId, version: z.number().int().nonnegative(), edit: z.union([outlineEdit, z.object({ op: z.literal("discard") })]) }).strict(),
+    output: outlineView,
+  },
   say: {
     input: z.object({
-      botId, request: followUp, replyTo: z.number().int().positive().optional(),
+      botId, request: followUp, outlineVersion: z.number().int().nonnegative().optional(), replyTo: z.number().int().positive().optional(),
       seenQuestions: z.record(z.string(), z.number().int().positive()).optional(),
     }).strict(),
     output: z.object({ id: z.number() }),

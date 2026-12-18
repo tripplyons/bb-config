@@ -3,6 +3,7 @@ import type { MarkdownProps } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
+import { editOutline, editorView, emptyOutline, type OutlineEdit } from "./outline";
 import type { BoardView, NodeView, Room } from "./rpc";
 
 const markdown = vi.hoisted(() => vi.fn<(props: MarkdownProps) => void>());
@@ -134,23 +135,17 @@ function view(): BoardView {
   };
 }
 
-async function tab() {
-  const app = await loadPluginApp(() => import("./app"));
-  const registration = app.tabs.find((t) => t.id === "board");
-  expect(registration).toBeDefined();
-  return registration!;
-}
-
-describe("Board tab", () => {
-  it("registers a fixed thread tab", async () => {
-    const registration = await tab();
-    expect(registration).toMatchObject({ title: "Board", availability: "fixed", context: { kind: "thread" } });
+describe("Outline drawer", () => {
+  it("does not add a BB thread tab", async () => {
+    const app = await loadPluginApp(() => import("./app"));
+    expect(app.tabs).toHaveLength(0);
   });
 
-  it("renders the run's sections and highlights the thread's own intent", async () => {
-    const registration = await tab();
-    const slot = renderSlot(registration as never, { threadId: "thr_3", environment: null } as never, { rpc: { board: () => view() } });
-    await slot.findByText("Make the build faster");
+  it("keeps crew details and thread links under the outline", async () => {
+    const slot = await page("c1", { room: () => ({ ...conversation(), board: view() }) });
+    fireEvent.click(await slot.findByLabelText("Outline"));
+    fireEvent.click(slot.getByText("Crew details"));
+    expect(slot.getByRole("heading", { name: "Make the build faster" })).toBeTruthy();
     expect(slot.getByText("1 of 2 goals met")).toBeTruthy();
     expect(slot.getByText("6.2s < 10s")).toBeTruthy();
     expect(slot.getByText(/works on the highlighted intent/)).toBeTruthy();
@@ -192,7 +187,7 @@ describe("Board tab", () => {
     expect(slot.queryByText(/time pnpm build → 0/)).toBeNull();
     expect(slot.getByText("Type checking takes 9s of 12s")).toBeTruthy();
     expect(slot.getByText("Intent #5")).toBeTruthy();
-    expect(slot.inspection.rpcCalls[0]).toMatchObject({ method: "board", input: { threadId: "thr_3" } });
+    expect(slot.inspection.rpcCalls[0]).toMatchObject({ method: "room", input: { botId: "c1" } });
 
     // Live intents sort before unmerged and done ones; the thread's own intent is highlighted.
     const rows = [...slot.container.querySelectorAll("li")].map((li) => li.textContent ?? "");
@@ -204,13 +199,9 @@ describe("Board tab", () => {
     expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({ threadId: "thr_3" });
     slot.getByText("Open bot").click();
     expect(slot.inspection.navigateCalls.at(-1)).toMatchObject({ threadId: "thr_1" });
+    slot.lifecycle.unmount();
   });
 
-  it("says when the thread is not part of a run", async () => {
-    const registration = await tab();
-    const slot = renderSlot(registration as never, { threadId: "thr_9", environment: null } as never, { rpc: { board: () => null } });
-    await slot.findByText("This thread is not part of a Bots run.");
-  });
 });
 
 function conversation(): Room {
@@ -221,7 +212,7 @@ function conversation(): Room {
   board.role = "bot";
   board.nodeId = null;
   return {
-    board, name: "Release Engineer", instructions: "", bot: { provider:"codex", model:"gpt-6.3-astra", reasoningLevel:"low" },
+    earlierDecisions: [], outline: { version: 0, items: [], pending: [] }, board, name: "Release Engineer", instructions: "", bot: { provider:"codex", model:"gpt-6.3-astra", reasoningLevel:"low" },
     projectId: "proj_1", environmentId: "env_1", allowCommit: false, archivedAt: null, checkout: "/tmp/demo",
     workersFollow:true, reviewerFollows:true,
     timeline: {first:{text:board.run.request, at:board.run.createdAt}, before:null, items:[...board.nodes, node("post", "Fixed in the patch", {id: 40, threadId:"thr_1", origin:"bot", data: {versions: ["Checking the patch"]}})]},
@@ -237,6 +228,83 @@ const page = async (subPath: string, rpc: Record<string,(input: unknown) => unkn
 
 describe("bot conversations", () => {
   beforeEach(() => { localStorage.clear(); });
+
+  it("offers to organize an empty outline using the existing conversation", async () => {
+    const say = vi.fn().mockResolvedValue({ id: 42 });
+    const slot = await page("c1", { room: conversation, say });
+    try {
+      fireEvent.click(await slot.findByLabelText("Outline"));
+      expect(say).not.toHaveBeenCalled();
+      fireEvent.click(slot.getByText("Organize from chat"));
+      await slot.findByText("Asked Release Engineer to organize the outline.");
+      expect(say.mock.calls[0][0]).toMatchObject({ botId: "c1", request: {
+        mode: "queue-if-active", input: [{ text: "Organize the outline from our chat." }],
+      } });
+    } finally { slot.lifecycle.unmount(); }
+  });
+
+  it("nests, searches, zooms and sends saved topics without waking the bot while editing", async () => {
+    const state = conversation();
+    let outline = emptyOutline();
+    const say = vi.fn().mockResolvedValue({ id: 42 });
+    const slot = await page("c1", { room: () => state, say, editOutline: input => {
+      const { edit, version } = input as { edit: OutlineEdit; version: number };
+      expect(version).toBe(outline.version);
+      outline = editOutline(outline, edit, "user");
+      return editorView(outline);
+    } });
+    try {
+      fireEvent.click(await slot.findByLabelText("Outline"));
+      const field = () => slot.getByLabelText("Topic text");
+      fireEvent.click(slot.getByText("Add topic"));
+      fireEvent.change(field(), { target: { value: "Startup" } });
+      fireEvent.keyDown(field(), { key: "Enter" });
+      await slot.findByText("Startup");
+      fireEvent.keyDown(field(), { key: "Tab" });
+      fireEvent.change(field(), { target: { value: "Cold boot" } });
+      fireEvent.click(slot.getByText("Save"));
+      await slot.findByText("Cold boot");
+      expect(outline.draft?.[1].parent).toBe(1);
+      expect(say).not.toHaveBeenCalled();
+      fireEvent.click(slot.getByLabelText("Collapse topic"));
+      expect(slot.queryByText("Cold boot")).toBeNull();
+      fireEvent.change(slot.getByLabelText("Search outline"), { target: { value: "boot" } });
+      expect(slot.getByText("Startup")).toBeTruthy();
+      fireEvent.click(slot.getByLabelText("Zoom into Cold boot"));
+      expect(slot.getByText("All topics")).toBeTruthy();
+      fireEvent.click(slot.getByText("Send changes"));
+      await waitFor(() => expect(say).toHaveBeenCalledTimes(1));
+      expect(say.mock.calls[0][0]).toMatchObject({ botId: "c1", outlineVersion: 2, request: { mode: "queue-if-active" } });
+      await waitFor(() => expect(slot.queryByText("Send changes")).toBeNull());
+    } finally { slot.lifecycle.unmount(); }
+  });
+
+  it("answers an attached decision from its topic and keeps archived outlines read-only", async () => {
+    const state = conversation();
+    state.outline = editorView(editOutline(emptyOutline(), { op: "add", parent: null, text: "Packaging" }, "bot"));
+    state.earlierDecisions.push(node("question", "Which runtime?", { status: "answered",
+      data: { audience: "user", topicId: 1, answerPostId: 12, answer: "Node 26" } }));
+    state.board.nodes.push(node("question", "Use npm?", { id: 17, data: { audience: "user", revision: 4, topicId: 1 } }));
+    const answer = vi.fn().mockResolvedValue({ sent: [17], errors: [] });
+    const slot = await page("c1", { room: () => state, answer });
+    try {
+      fireEvent.click(await slot.findByLabelText("Outline"));
+      expect(slot.getByText("Node 26").closest("li")?.textContent).toContain("Packaging");
+      fireEvent.click(slot.getByRole("button", { name: "Use npm?" }));
+      const field = slot.getByLabelText("Custom answer");
+      expect(field.closest("li")?.textContent).toContain("Packaging");
+      fireEvent.change(field, { target: { value: "Yes" } });
+      fireEvent.click(slot.getByText("Send answer"));
+      await waitFor(() => expect(answer).toHaveBeenCalled());
+      expect(answer.mock.calls[0][0]).toEqual({ runId: "r1", answers: [{ questionId: 17, revision: 4, answer: "Yes" }] });
+    } finally { slot.lifecycle.unmount(); }
+    const archived = await page("c1", { room: () => ({ ...state, archivedAt: now }) });
+    try {
+      fireEvent.click(await archived.findByLabelText("Outline"));
+      expect(archived.getByText("Packaging").hasAttribute("disabled")).toBe(true);
+      expect(archived.queryByText("Add topic")).toBeNull();
+    } finally { archived.lifecycle.unmount(); }
+  });
 
   it("launches only when setup is submitted, with no undefined fields in the BB request", async () => {
     const launch = vi.fn().mockResolvedValue({ botId:"c1", runId:"r1", threadId:"thr_1" });
@@ -689,7 +757,7 @@ I'm rendering all four new animations into one interactive player now.`;
     expect(archivedSlot.queryByTestId("bb-follow-up-composer-input")).toBeNull();
     expect(archivedSlot.queryByLabelText("Settings")).toBeNull();
     expect(archivedSlot.queryByLabelText("Reply with quote")).toBeNull();
-    expect(archivedSlot.getByLabelText("Board")).toBeTruthy();
+    expect(archivedSlot.getByLabelText("Outline")).toBeTruthy();
     fireEvent.click(archivedSlot.getByRole("button", { name: "Restore" }));
     await waitFor(() => expect(restore).toHaveBeenCalledWith({ botId: "c1" }));
     archivedSlot.lifecycle.unmount();

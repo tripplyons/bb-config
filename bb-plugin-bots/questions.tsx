@@ -10,11 +10,11 @@ const key = (q: NodeView) => `${q.id}.${q.data.revision}`;
 const label = (q: NodeView) => String(q.data.title || q.summary);
 type Option = { label: string; recommended?: boolean; detail?: string };
 
-export function Decision({ q, choose }: { q: NodeView; choose?: () => void }) {
+export function Decision({ q, choose, showAnswer }: { q: NodeView; choose?: () => void; showAnswer?: boolean }) {
   if (q.status === "open" && choose) return <Button icon="ChevronRight" className="bots-decision" onClick={choose}>{q.summary}</Button>;
   return <details className="bots-answer">
     <summary><span className={q.status === "dismissed" ? "line-through" : ""}>{label(q)}</span>
-      <strong>{q.status === "answered" ? q.data.answerPostId ? "Answered in chat" : String(q.data.answer) : q.status === "dismissed" ? "Dismissed" : "Closed"}</strong>
+      <strong>{q.status === "answered" ? q.data.answerPostId && !showAnswer ? "Answered in chat" : String(q.data.answer) : q.status === "dismissed" ? "Dismissed" : "Closed"}</strong>
     </summary>
     {q.data.title && q.summary !== label(q) ? <p>{q.summary}</p> : null}
     {q.detail && <p>{q.detail}</p>}

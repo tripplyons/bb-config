@@ -12,6 +12,8 @@ const READ_TOOLS = [
   "bots_worker_output",
 ] as const;
 export const BOT_TOOLS = [
+  "bots_outline",
+  "bots_edit_outline",
   ...READ_TOOLS,
   "bots_hint",
   "bots_set_goals",

@@ -4,7 +4,7 @@ import {
   useBbNavigate, useRpc,
 } from "@get-bb/plugin-sdk/app";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { BoardContent } from "./details";
+import { Outline } from "./outline-panel";
 import { Feed } from "./feed";
 import { Settings } from "./profile";
 import { Decisions } from "./questions";
@@ -62,8 +62,8 @@ function ComposerFrame({ placeholder, children }: { placeholder: string; childre
   </div>;
 }
 
-function Chat({ room, settings, busy, onRestore }: {
-  room: Room; settings: () => void; busy: boolean; onRestore: () => void;
+function Chat({ room, settings, busy, onRestore, outlining, showChat }: {
+  room: Room; outlining: boolean; showChat: () => void; settings: () => void; busy: boolean; onRestore: () => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const run = room.board.run;
@@ -72,12 +72,12 @@ function Chat({ room, settings, busy, onRestore }: {
   const [reply, quote] = useState<NodeView>();
   const [error, setError] = useState("");
   const open = archived ? [] : room.board.nodes.filter(n => n.kind === "question" && n.data.audience === "user" && n.status === "open");
-  const decision = open.some(q => q.id === focus) ? focus : null;
+  const decision = !outlining && open.some(q => q.id === focus) ? focus : null;
   const id = run.botThreadId;
   const placeholder = `Message ${room.name}…`;
   const unavailable = !id || ["unavailable", "failed"].includes(room.threads[0]?.status ?? "");
   return <div className="bots-chat">
-    <Feed room={room} quote={archived ? undefined : n => { quote(n); setFocus(null); }} choose={archived ? undefined : setFocus}/>
+    <Feed room={room} quote={archived ? undefined : n => { quote(n); setFocus(null); }} choose={archived ? undefined : id => { if (outlining) showChat(); setFocus(id); }}/>
     <div className="bots-dock">
       {archived ? <div className="bots-unavailable" role="status">
         <span>Restore this bot to send messages.</span>
@@ -88,7 +88,7 @@ function Chat({ room, settings, busy, onRestore }: {
         {room.threads.filter(t => t.pending).map(t =>
           <ThreadLink key={t.id} className="bots-attention" id={t.id}>Open pending request in BB</ThreadLink>
         )}
-        {open.length > 0 && <Decisions key={run.id} questions={open} runId={run.id} focus={decision} select={setFocus} done={() => setFocus(null)}/>}
+        {!outlining && open.length > 0 && <Decisions key={run.id} questions={open} runId={run.id} focus={decision} select={setFocus} done={() => setFocus(null)}/>}
         {unavailable ? <div className="bots-unavailable">Bot thread unavailable
           <Button onClick={settings}>Switch thread</Button>
         </div> : decision === null && <>
@@ -96,6 +96,7 @@ function Chat({ room, settings, busy, onRestore }: {
             <span className="truncate">Replying to {reply.summary}</span>
             <Button icon="X" label="Cancel reply" className="bots-quiet" onClick={() => quote(undefined)}/>
           </div>}
+          {room.outline.pending.length > 0 && <div className="bots-light">Your next message will include saved outline changes.</div>}
           {error && <Problem message={error}/>}
           <ComposerFrame placeholder={placeholder}>
             <Composer threadIds={[id]} projectId={room.projectId} environmentId={room.environmentId}
@@ -119,7 +120,7 @@ function Chat({ room, settings, busy, onRestore }: {
   </div>;
 }
 
-type Drawer = "Board" | "Settings";
+type Drawer = "Outline" | "Settings";
 function Conversation({ room }: { room: Room }) {
   const nav = useBbNavigate();
   const archive = useBotArchive();
@@ -156,7 +157,7 @@ function Conversation({ room }: { room: Room }) {
       </div>
       <div className="bots-tools">
         {working && <Button icon="Square" label="Stop work" className="bots-quiet" onClick={() => confirm(stop ? undefined : run.id)}/>}
-        <Button icon="ListChecks" label="Board" className="bots-quiet" aria-pressed={drawer === "Board"} onClick={() => toggle("Board")}/>
+        <Button icon="List" label="Outline" className="bots-quiet" aria-pressed={drawer === "Outline"} onClick={() => toggle("Outline")}/>
         {!archived && <>
           <Button icon="Settings2" label="Settings" className="bots-quiet" aria-pressed={drawer === "Settings"} onClick={() => toggle("Settings")}/>
           <Button icon="Archive" label="Archive bot" title={archiveTitle} className="bots-quiet" disabled={archive.busy || working || botBusy || hasPending} onClick={() => void archive.setArchived(run.botId, true, run.id)}/>
@@ -166,11 +167,11 @@ function Conversation({ room }: { room: Room }) {
     {archive.error && <div className="px-3 pt-2"><Problem message={archive.error}/></div>}
     {working && stop === run.id && <Stop runId={run.id} close={() => confirm(undefined)} />}
     <div className="bots-main">
-      <Chat room={room} settings={() => open("Settings")} busy={archive.busy} onRestore={() => void archive.setArchived(run.botId, false)}/>
+      <Chat room={room} showChat={() => open(undefined)} outlining={drawer === "Outline"} settings={() => open("Settings")} busy={archive.busy} onRestore={() => void archive.setArchived(run.botId, false)}/>
       {drawer && <aside aria-label={drawer} className="bots-drawer">
         <header><h2>{drawer}</h2><Button label="Close panel" className="bots-quiet" icon="X" onClick={() => open(undefined)}/></header>
         {drawer === "Settings" && !archived && <Settings key={run.botThreadId} room={room} close={() => open(undefined)}/>}
-        {drawer === "Board" && <BoardContent data={room.board} />}
+        {drawer === "Outline" && <Outline room={room} />}
       </aside>}
     </div>
   </div>;

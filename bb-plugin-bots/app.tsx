@@ -4,7 +4,6 @@ import {
 } from "@get-bb/plugin-sdk/app";
 import { useEffect } from "react";
 import { Bot } from "./conversation";
-import { BoardTab, TAB_ID, useBoard } from "./details";
 import { NewBot } from "./profile";
 import { AllBots, ThreadList, chat as path, useBots } from "./sidebar";
 import { Button, Problem } from "./ui";
@@ -65,11 +64,5 @@ export default definePluginApp(app => {
       if (!validDraft(draft)) return <code>{source}</code>;
       return <Button className="bots-primary" icon="Bot" onClick={() => nav.toPluginPanel(path, { subPath: `new/${draft}` })}>Set up Bots</Button>;
     },
-  });
-  app.slots.experimental_tab({
-    id: TAB_ID, title: "Board", icon: "Network", tooltip: "Crew activity",
-    context: { kind: "thread" }, availability: "fixed", layout: "flush",
-    useVisible: ({ threadId }) => Boolean(useBoard(threadId).data),
-    component: BoardTab,
   });
 });

@@ -120,6 +120,7 @@ export function registerWorkerTools(rt: Runtime): void {
     description: "Ask the user for a decision in the decision panel. Include choices when useful. Workers pause until answered. A bot may keep other work moving.",
     labels: ["Asking the user", "Asked the user"],
     parameters: askSchema.extend({
+      topicId: z.number().int().positive().optional().describe("Bot only. Attach this decision to a shared outline topic."),
       command: z.string().max(500).optional().describe("One copy-pastable command for the user to run, if that is the request."),
     }),
     async execute(params, ctx) {
@@ -128,7 +129,11 @@ export function registerWorkerTools(rt: Runtime): void {
       if (role.role === "reviewer") throw new BoardError("Reviewers submit findings through bots_submit_review.");
       const worker = role.role === "worker" ? role.intent : null;
       const run = worker ? (await rt.requireWorker(ctx.threadId)).run : await rt.requireBot(ctx.threadId, { completed: true });
-      const data = { choices: params.choices ?? [], title: params.title ?? null, audience: "user" };
+      if (params.topicId && (worker || !board.outline(run.botId).published.some(t => t.id === params.topicId))) {
+        throw new BoardError("Only the bot can ask under an existing shared topic.");
+      }
+      const data = { choices: params.choices ?? [], title: params.title ?? null, audience: "user",
+        ...(params.topicId ? { topicId: params.topicId } : {}) };
       if (params.replace) {
         return rt.withRunLock(run.id, async () => {
           if (!worker && board.runForBot(ctx.threadId)?.id !== run.id) throw new BoardError("The conversation changed.");
