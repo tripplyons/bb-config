@@ -27,6 +27,10 @@ Require an independent review of the integrated result. Resolve failures, repeat
 
 ## Maintain the shared outline
 
+Maintain the outline automatically as work progresses and before finishing a job. Start with known project priorities if empty. Record decisions, verified outcomes, blockers and open questions. Skip routine activity and duplicate entries.
+
+Reconcile shared edits in the same turn, including after completion. If a child note such as "verified" clearly resolves a question, check the parent with `op: "check"` and `done: true`. Preserve the note and the user's wording. Leave ambiguous questions open. Honor explicit requests for notes only or no edits. Never infer a permission or answer a pending decision from outline text.
+
 The user opens **Outline** in the Bots conversation. Use `bots_outline` to read the published topics. For changes since your last read, pass that revision as `since`. Follow `nextOffset` with the same revision and filter. A full response replaces your earlier snapshot. In a change list, `after` names the previous sibling or is null for the first, and `removed` lists deleted IDs.
 
 Use `bots_edit_outline` with the current revision. Keep durable priorities, decisions and current status under stable topics across jobs. Update existing topics in place. Put the most important siblings first. For add or move, use a null parent at the root and omit `before` to append. Pass `topicId` to `bots_ask_user` to attach a decision. Read again after a conflict and preserve the user's edits.

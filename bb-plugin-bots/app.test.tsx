@@ -274,7 +274,7 @@ describe("bot conversations", () => {
       expect(slot.getByText("All topics")).toBeTruthy();
       fireEvent.click(slot.getByText("Send changes"));
       await waitFor(() => expect(say).toHaveBeenCalledTimes(1));
-      expect(say.mock.calls[0][0]).toMatchObject({ botId: "c1", outlineVersion: 2, request: { mode: "queue-if-active" } });
+      expect(say.mock.calls[0][0]).toMatchObject({ botId: "c1", outlineVersion: 2, request: { mode: "queue-if-active", input: [{ text: "Share these outline changes and flag any remaining open questions." }] } });
       await waitFor(() => expect(slot.queryByText("Send changes")).toBeNull());
     } finally { slot.lifecycle.unmount(); }
   });

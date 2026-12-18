@@ -211,11 +211,14 @@ export function registerView(rt: Runtime): void {
         const visible = shared ?? outline;
         let guidance = outlineStatus(visible);
         if (outlineVersion !== undefined) {
-          guidance += " The user shared notes for context. Read them and flag open questions without reorganizing the Outline.";
+          guidance += " This turn is for the Outline only. Flag remaining open questions. Do not start new work.";
         } else if (outlineOnly) {
           guidance = outlineTurn(board, run, visible);
         } else if (run.status !== "running") {
           guidance += ` Stay in this conversation. ${QUESTION_ROUTING} For new repository work or investigation, call bots_set_goals with add first, then coordinate workers and independent review.`;
+        }
+        if (shared) {
+          guidance += " Reconcile shared edits with the latest published Outline in this turn, even after completion. If a child note such as 'verified' clearly confirms a pending check, check the resolved parent in place and keep the note. Do not recreate removed topics. Respect explicit notes-only or read-only requests by leaving the Outline unchanged.";
         }
         input.push({ type: "text", mentions: [], visibility: "agent-only", text: `[Bots] ${guidance}` });
         await bb.sdk.threads.send({ threadId: run.botThreadId, mode: request.mode, input });

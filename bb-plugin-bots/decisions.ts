@@ -2,6 +2,7 @@ import type { z } from "zod";
 import { BoardError, type BoardNode } from "./board.js";
 import { message } from "./shared.js";
 import type { answerSchema } from "./schemas.js";
+import { OUTLINE_UPDATE } from "./prompts.js";
 import type { Runtime } from "./runtime.js";
 
 type Answer = z.infer<typeof answerSchema>;
@@ -46,7 +47,8 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
         : `The ${by} answered your question #${q.id}.\nQ: ${q.summary}\nA: ${answer}`).join("\n\n");
       try {
         const next = completed ? "The run is complete. Stay in this conversation." : "Continue any unblocked work.";
-        await rt.sendText(threadId, `[Bots] ${body}\n\n${next}`);
+        const update = threadId === run.botThreadId && batch.some(item => item.answer !== null);
+        await rt.sendText(threadId, `[Bots] ${body}\n\n${next}${update ? " " + OUTLINE_UPDATE : ""}`);
       } catch (error) {
         errors.push(`Could not send #${batch.map(b => b.q.id).join(", #")}. ${message(error)}`);
         continue;

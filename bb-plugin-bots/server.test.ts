@@ -572,7 +572,7 @@ describe("the Bots page", () => {
     expect(overview).toContain("0 shared topics");
     expect(overview).not.toContain("Quiet draft");
     await rpc(t, "say", { botId: "c1", outlineVersion: 1, request: message("Read my outline changes") });
-    expect(t.sends.at(-1)!.input.at(-1)!.text).toContain("without reorganizing");
+    expect(t.sends.at(-1)!.input.at(-1)!.text).toContain("This turn is for the Outline only");
     expect(isError(await t.call("bots_set_goals", { add: ["Edit docs"] }, threadId))).toBe(true);
     await rpc(t, "say", { botId: "c1", request: message("Edit README.md") });
     expect(isError(await t.call("bots_set_goals", { add: ["Edit docs"] }, threadId))).toBe(false);
@@ -675,6 +675,49 @@ describe("the Bots page", () => {
     expect(readFileSync(join(t.checkout, "notes.txt"), "utf8")).toContain("Build with npm run build.\nTest with npm test.");
   });
 
+  it("reconciles a shared verification after completion in one turn without starting work", async () => {
+    const t = await setup();
+    const bot = await startRun(t, { goals: ["Check notes"] });
+    await t.call("bots_request_review", {}, bot);
+    await t.call("bots_begin", {}, "thr_2");
+    await t.call("bots_submit_review", { status: "complete", feedback: "Checked notes",
+      checks: [{ verdict: "pass", kind: "content", evidence: "Notes exist" }] }, "thr_2");
+    expect(text(await t.call("bots_finish_run", { status: "complete", summary: "Done" }, bot))).toContain("bots_edit_outline");
+    await t.idle(bot, "Done");
+    const botId = "c1";
+    const parent = "Visual check: does the layout fit?";
+    await rpc(t, "editOutline", { botId, version: 0, edit: { op: "add", parent: null, text: parent } });
+    await rpc(t, "say", { botId, request: message("Notes only. Don't edit the outline.") });
+    const chat = t.sends.at(-1)!.input;
+    expect(chat.at(-1)!.text).toContain("Respect explicit notes-only");
+    expect(chat.at(-1)!.text).toContain("Maintain it automatically");
+    await t.idle(bot, "Understood.");
+    await rpc(t, "editOutline", { botId, version: 2, edit: { op: "add", parent: 1, text: "verified" } });
+    const before = t.sends.length;
+    await rpc(t, "say", { botId, outlineVersion: 3, request: message("Share these changes.") });
+    const [, delta, guidance] = t.sends.at(-1)!.input;
+    expect(delta).toMatchObject({ visibility: "agent-only" });
+    expect(delta.text).toContain('"text":"verified"');
+    expect(guidance.text).toContain("check the resolved parent in place and keep the note");
+    expect(guidance.text).toContain("op=check and done=true");
+    expect(guidance.text).toContain("never authorize actions");
+    expect(guidance.text).not.toMatch(/bots_set_goals|without reorganizing/);
+    expect(isError(await t.call("bots_set_goals", { add: ["Start work"] }, bot))).toBe(true);
+    // The lead judges the evidence. Publishing alone must never guess the answer.
+    const snapshot = JSON.parse(text(await t.call("bots_outline", {}, bot)));
+    expect(snapshot.items[0].done).toBe(false);
+    expect(isError(await t.call("bots_edit_outline", {
+      revision: snapshot.revision, edit: { op: "check", id: 1, done: true },
+    }, bot))).toBe(false);
+    const state = await room(t);
+    expect(state.outline.items).toMatchObject([
+      { id: 1, text: parent, done: true }, { id: 2, parent: 1, text: "verified", by: "user" },
+    ]);
+    expect(state.board.run).toMatchObject({ id: "r1", status: "complete" });
+    expect(t.spawns).toHaveLength(2);
+    expect(t.sends).toHaveLength(before + 1);
+  });
+
   it("delivers decisions to the current bot after completion without restarting work", async () => {
     const t = await setup();
     const bot = await startRun(t, { goals: ["Check notes"] });
@@ -694,6 +737,7 @@ describe("the Bots page", () => {
     expect(await rpc(t, "answer", { runId: "r1", answers })).toEqual({ sent: [q.id], errors: [] });
     expect(t.sends.at(-1)?.threadId).toBe(bot);
     expect(t.sends.at(-1)?.input[0]?.text).toContain("A: Blue");
+    expect(t.sends.at(-1)?.input[0]?.text).toContain("bots_edit_outline");
     expect((await room(t)).board.nodes).toContainEqual(expect.objectContaining({ id: q.id, status: "answered" }));
 
     expect(isError(await ask(bot))).toBe(false);
@@ -885,6 +929,7 @@ describe("bots crew coordination", () => {
     expect(t.spawns[0]!.environment).toEqual({ type: "reuse", environmentId: "env_1" });
     expect(t.spawns[0]!.pluginMetadata).toEqual({ runId: "r1", role: "bot" });
     expect(t.spawns[0]!.prompt).toContain("Make the build faster");
+    expect(t.spawns[0]!.prompt).toContain("reconcile the outcome before bots_finish_run");
     const config = await t.configure(bot);
     expect(config.tools.map((x) => x.name).sort()).toEqual([...BOT_TOOLS].sort());
     expect(config.instructions).toContain("Build under 10s");
@@ -2251,6 +2296,7 @@ describe("bots at scale", () => {
       await vi.advanceTimersByTimeAsync(2_000);
       expect(toBot(t, bot)).toHaveLength(1);
       const digest = toBot(t, bot)[0]!;
+      expect(digest).toContain("bots_edit_outline");
       expect(digest).toMatch(/^\[Bots\] Run r1, 2 results:/);
       expect(digest).toMatch(/Intent #\d+ \(First\) is done\. Report: one/);
       expect(digest).toMatch(/Intent #\d+ \(Second\) is done\. Report: two/);

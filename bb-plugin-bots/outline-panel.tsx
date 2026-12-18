@@ -99,7 +99,7 @@ export function Outline({ room }: { room: Room }) {
     report("");
     try {
       const text = kind === "organize" ? "Organize the outline from our chat."
-        : "Read my outline changes and flag any open questions. Keep them as project notes.";
+        : "Share these outline changes and flag any remaining open questions.";
       await rpc.call("say", { botId, ...(kind === "share" ? { outlineVersion: version } : {}), request: {
         mode: "queue-if-active", input: [{ type: "text", text, mentions: [] }],
       } });
@@ -228,7 +228,7 @@ export function Outline({ room }: { room: Room }) {
         {path.slice(0,-1).map(t => <button key={t.id} onClick={() => zoomTo(t.id)}>{t.text}</button>)}
       </nav>}
       {!items.length && <div className="space-y-2">
-        <p className="bots-light">Keep priorities, decisions and open questions here across jobs.</p>
+        <p className="bots-light">{room.name} updates priorities, decisions and open questions here as work progresses.</p>
         {!archived && !pending.length && (requested ? <p role="status">Asked {room.name} to organize the outline.</p> :
           <Button disabled={busy || !!editing} onClick={() => send("organize")}>Organize from chat</Button>)}
       </div>}

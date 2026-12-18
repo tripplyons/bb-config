@@ -466,7 +466,7 @@ export function registerBotTools(rt: Runtime): void {
   rt.tool({
     name: "bots_finish_run",
     description:
-      "End the run. complete requires every goal met, every patch integrated, and an independent review of this exact checkout. blocked means no direction is left or the deadline passed; canceled means the user stopped it. Admits lessons as candidates for the user.",
+      "Before finishing, update the shared Outline with verified outcomes and remaining blockers unless the user opted out. End the run. complete requires every goal met, every patch integrated, and an independent review of this exact checkout. blocked means no direction is left or the deadline passed; canceled means the user stopped it. Admits lessons as candidates for the user.",
     labels: ["Finishing the run", "Finished the run"],
     parameters: z.object({
       status: z.enum(["complete", "blocked", "canceled"]),
@@ -506,7 +506,7 @@ export function registerBotTools(rt: Runtime): void {
           `Lessons recorded: ${lessons.map((l) => `${l.id} (${l.status})`).join(", ")}. The user adopts lessons with \`bb bots lessons adopt <id>\`; later runs see only adopted lessons by default.`,
         );
       }
-      lines.push(`Now give the user the final report. Child threads are archived automatically when they finish.`);
+      lines.push(`If the shared Outline still needs the outcome, update it with bots_edit_outline unless the user opted out. Now give the user the final report. Child threads are archived automatically when they finish.`);
       return lines.join("\n");
     },
   });

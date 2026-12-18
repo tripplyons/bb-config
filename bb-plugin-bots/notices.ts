@@ -3,6 +3,7 @@
 
 import { type BoardNode, oneLine, reviewGroup, type Run, type Usage } from "./board.js";
 import { message } from "./shared.js";
+import { OUTLINE_UPDATE } from "./prompts.js";
 import type { Runtime } from "./runtime.js";
 
 /** What the notices module adds to the runtime. */
@@ -147,7 +148,7 @@ export function createNotices(rt: Runtime): NoticesApi {
       : "No intent is running or queued now.";
     const sent = await notifyBot(
       run,
-      `[Bots] Run ${run.id}, ${lines.length} result${lines.length === 1 ? "" : "s"}:\n${lines.join("\n")}\n${state} Read more with bots_node or bots_worker_output.`,
+      `[Bots] Run ${run.id}, ${lines.length} result${lines.length === 1 ? "" : "s"}:\n${lines.join("\n")}\n${state} Read more with bots_node or bots_worker_output. ${OUTLINE_UPDATE}`,
     );
     // An undelivered digest stays marked for the next try.
     if (!sent && run.botThreadId) {

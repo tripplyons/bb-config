@@ -23,7 +23,7 @@ Only the bot can commit on the current branch after review passes. It makes one 
 
 ## Work in the outline
 
-Open **Outline** in the conversation header. Each bot keeps one outline across jobs and thread changes. On an empty outline, choose **Organize from chat** to ask the bot to group prior results, decisions and open questions. You can also say "Organize the outline" in chat. Name the file explicitly when you want a document edited. You and the lead bot can edit it. Workers and reviewers do not get the outline tools.
+Open **Outline** in the conversation header. Each bot keeps one outline across jobs and thread changes. The lead bot updates priorities, decisions and results as work progresses. When you share edits, it checks off clearly resolved topics in place, even after the job ends. For example, add "verified" under a visual check and choose **Send changes**. The bot keeps your note. To share without bot edits, send a chat message asking for notes only. On an empty outline, choose **Organize from chat** to ask the bot to group prior results, decisions and open questions. You can also say "Organize the outline" in chat. Name the file explicitly when you want a document edited. You and the lead bot can edit it. Workers and reviewers do not get the outline tools.
 
 1. Choose **Add topic** or the **+** beside a topic to add a child. Press **Enter** to save and keep adding siblings. **Tab** nests a topic under the previous one. **Shift+Tab** moves it out one level.
 2. Select a topic's text to edit, complete, or move it. Keep higher priorities at the top. Move children before removing a topic.
