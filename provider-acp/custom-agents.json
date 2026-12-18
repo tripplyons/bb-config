@@ -1,1 +1,8 @@
-[]
+[
+  {
+    "id": "freehand",
+    "displayName": "FreeHand (gpt-6.3-astra)",
+    "command": "freehand",
+    "args": ["--model", "gpt-6.3-astra", "acp"]
+  }
+]

@@ -34,6 +34,8 @@ Run `./apply.sh` from this checkout. It installs dependencies and builds local p
 
 Then install the Antigravity CLI with `brew install --cask antigravity-cli` and sign in with `agy acp --login`.
 
+For [Microsoft FreeHand](https://github.com/microsoft/FreeHand), run `uv tool install freehand-ai` on the machine where bb runs the thread. Make sure `freehand` is on bb's `PATH`. Run `freehand login` to sign in with ChatGPT, then check `freehand status`. Confirm that `freehand models` lists `gpt-6.3-astra` and that `bb provider list` shows `acp-freehand`.
+
 ## Local plugins
 
 `plugins/plugins.json` installs each of these from its folder in this repo.
@@ -64,7 +66,7 @@ Bots and Auto Sidebar import [the thread list](shared/auto-sidebar/thread-list.t
   - `plugin-config.json`: each plugin's own settings, such as notification levels, workflow limits, and provider options.
   - `keep-awake.json`: whether Keep Awake stops hosts from sleeping, and which hosts.
   - `concurrency.json`: the overall thread limit (`null` means unlimited) and per-host overrides keyed by host id. A host not listed uses the automatic limit, one thread per processor.
-- `provider-acp/custom-agents.json`: the `customAgents` setting of the ACP providers plugin. Each entry becomes provider `acp-<id>`. It is empty.
+- `provider-acp/custom-agents.json` registers `acp-freehand` in the ACP providers plugin's `customAgents` setting. Select `FreeHand (gpt-6.3-astra)` in bb. bb runs `freehand --model gpt-6.3-astra acp` over stdio. The launch flag pins the model for new sessions even if the model picker says "Agent default".
 - `theme/tripp/theme.css`: the app theme. It sets a 20px base font and darker colors for light and dark mode.
 - `skills/ask-me/SKILL.md`: activates only when invoked by name, as `$ask-me`. It researches first, then asks questions until the task's intent is clear, before it produces the result.
 - `skills/bro/SKILL.md`: activates only when invoked by name, as `$bro`. It restates the last reply in plain language and keeps that style until told to stop.
