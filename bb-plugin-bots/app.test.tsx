@@ -364,6 +364,34 @@ describe("bot conversations", () => {
     }
   });
 
+  it("renders chat images in opening and follow-up bubbles after reopening", async () => {
+    const state = conversation();
+    state.timeline.first!.text = "Look\n[Image]\n[Image]";
+    state.timeline.items.push(node("post", "[Image]", { id: 41, origin: "user" }));
+    const url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const read = vi.fn().mockResolvedValue({ mimeType: "image/png", bytes: new Uint8Array([1]) });
+    const app = await loadPluginApp(() => import("./app"));
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal("URL", Object.assign(class extends URL {}, { createObjectURL: () => "blob:preview", revokeObjectURL }));
+    try {
+      for (let i = 0; i < 2; i++) {
+        const slot = renderSlot(app.navPanels.find(p => p.path === "chat")!, { subPath: "c1" }, {
+          rpc: { room: () => state, chatImages: input =>
+            (input as { postId: number }).postId === 0 ? [{ text: "Look" }, { url }, { path: "sample.png" }] : [{ url }] },
+          sdk: { projects: { attachments: { read } } },
+        });
+        try {
+          await waitFor(() => expect(slot.getAllByAltText("Attached image").map(img => img.getAttribute("src")))
+            .toEqual([url, "blob:preview", url]));
+          expect(read).toHaveBeenCalledWith(expect.objectContaining({ projectId: "proj_1", path: "sample.png" }));
+          expect(slot.getByText("Look")).toBeTruthy();
+          expect(slot.queryByText(/\[Image\]/)).toBeNull();
+        } finally { slot.lifecycle.unmount(); }
+      }
+      expect(revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it("routes Game Dev image pairs to a completed worker and previews only previously viewed temporary links", async () => {
     const state = conversation();
     const threadId = "thr_ueh93bii5a";

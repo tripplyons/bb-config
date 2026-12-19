@@ -162,6 +162,13 @@ const room = z.object({
   threads: z.array(z.object({ id: key, status: z.string(), pending: z.boolean() })),
 });
 export type Room = z.infer<typeof room>;
+const chatParts = z.array(z.union([
+  z.object({ text: z.string() }),
+  z.object({ path: z.string() }),
+  z.object({ url: z.string() }),
+]));
+export type ChatParts = z.infer<typeof chatParts>;
+
 export const rpcContract = defineRpcContract({
   bots: {
     input: z.object({}).strict(),
@@ -172,6 +179,10 @@ export const rpcContract = defineRpcContract({
     input: z.object({ botId }).strict(),
     output: room,
     tags: (input, output) => [`bot:${input.botId}`, `run:${output.board.run.id}`],
+  },
+  chatImages: {
+    input: z.object({ botId, postId: z.number().int().nonnegative() }).strict(),
+    output: chatParts.nullable(),
   },
   earlier: {
     input: z.object({ botId, before: z.number().int().positive() }).strict(),

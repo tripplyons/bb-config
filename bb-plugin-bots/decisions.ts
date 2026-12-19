@@ -2,7 +2,7 @@ import type { z } from "zod";
 import { BoardError, type BoardNode } from "./board.js";
 import { message } from "./shared.js";
 import type { answerSchema } from "./schemas.js";
-import { OUTLINE_UPDATE } from "./prompts.js";
+import { outlineOnlyRequest, OUTLINE_UPDATE } from "./prompts.js";
 import type { Runtime } from "./runtime.js";
 
 type Answer = z.infer<typeof answerSchema>;
@@ -46,7 +46,10 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
         ? `The user dismissed #${q.id} (${q.summary}). No approval was given. Do not take the proposed action.`
         : `The ${by} answered your question #${q.id}.\nQ: ${q.summary}\nA: ${answer}`).join("\n\n");
       try {
-        const next = completed ? "The run is complete. Stay in this conversation." : "Continue any unblocked work.";
+        let next = completed ? "The run is complete. Stay in this conversation." : "Continue any unblocked work.";
+        if (completed && batch.some(({ answer }) => answer !== null && !outlineOnlyRequest(answer))) {
+          next += " If the user's answer explicitly requests repository work or investigation, call bots_set_goals with add now. No extra chat confirmation is needed. A preference alone does not authorize work.";
+        }
         const update = threadId === run.botThreadId && batch.some(item => item.answer !== null);
         await rt.sendText(threadId, `[Bots] ${body}\n\n${next}${update ? " " + OUTLINE_UPDATE : ""}`);
       } catch (error) {
@@ -55,9 +58,16 @@ export function sendAnswers(rt: Runtime, runId: string, answers: Answer[], by: "
       }
       for (const { q, worker, answer } of batch) {
         if (board.getNode(q.id)?.status !== "open") continue;
+        // Only delivered user answers to the completed run's bot enter the
+        // same follow-up window as chat. A final reply closes that window.
+        const post = completed && by === "user" && answer !== null
+          ? board.post(runId, "user", answer, {
+              followUp: true, decisionQuestion: q.summary, outlineOnly: outlineOnlyRequest(answer),
+            })
+          : null;
         board.updateNode(q.id, {
           status: answer === null ? "dismissed" : "answered",
-          data: { answer, answeredBy: by, answeredAt: Date.now() },
+          data: { answer, answeredBy: by, answeredAt: Date.now(), ...(post && { answerPostId: post.id }) },
         });
         if (worker && board.getNode(worker.id)?.status === "waiting") {
           board.updateNode(worker.id, { status: "running", data: { questionId: null } });

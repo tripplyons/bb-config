@@ -144,7 +144,9 @@ export function createBots(rt: Runtime): BotsApi {
       if (board.runForBot(threadId)?.id !== current.id || board.pendingMessages(current.id).at(-1)?.id !== last.id) {
         throw new BoardError("The conversation changed. Read bots_overview and check the latest message.");
       }
-      const request = pending.map(n => n.summary).join("\n\n");
+      const request = pending.map(n => n.data.decisionQuestion
+        ? `Q: ${n.data.decisionQuestion}\nA: ${n.summary}`
+        : n.summary).join("\n\n");
       const run = board.createRun({
         botId: current.botId, projectId: current.projectId, environmentId: current.environmentId,
         originThreadId: current.originThreadId, title: oneLine(request, 64), request,

@@ -421,3 +421,4 @@
 .bots-topic-actions { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; margin-bottom: .35rem; }
 .bots-crew-details { margin-top: .75rem; padding-top: .5rem; border-top: 1px solid var(--bots-line); }
 .bots-crew-details > summary { font-weight: 500; padding: .25rem; }
+.bots-chat-image { display: block; max-width: 100%; max-height: 24rem; object-fit: contain; margin-block: .3rem; }

@@ -1,3 +1,5 @@
+import type { FollowUpRequest } from "@get-bb/plugin-sdk";
+import type { ChatParts } from "./rpc.js";
 import { recoveredImages } from "./recovered.js";
 // Keep model session options, raw output and untrusted thread metadata off the wire.
 
@@ -10,6 +12,16 @@ import { draftSchema, type BoardView, FACT_LIMIT, type NodeView, rpcContract } f
 import { type Role } from "./shared.js";
 import { pausedUntil } from "./dispatch.js";
 import type { Runtime } from "./runtime.js";
+
+function chatParts(input: FollowUpRequest["input"]): ChatParts | null {
+  const visible = input.filter(item => item.visibility !== "agent-only");
+  if (!visible.some(item => item.type === "image" || item.type === "localImage")) return null;
+  return visible.map(item => {
+    if (item.type === "localImage") return { path: item.path };
+    if (item.type === "image") return { url: item.url };
+    return { text: item.type === "text" ? item.text : requestText([item]) };
+  });
+}
 
 function nodeView(node: BoardNode): NodeView {
   // A worker's full output can be 40 KB; the panel links to its thread instead.
@@ -136,6 +148,29 @@ export function registerView(rt: Runtime): void {
         };
       });
     },
+    async chatImages({ botId, postId }) {
+      current(botId);
+      const saved = board.chatImages(botId, postId);
+      // Empty arrays distinguish literal "[Image]" text from legacy posts.
+      if (Array.isArray(saved)) return saved.length ? saved : null;
+
+      // Legacy posts have no event ID. Only recover a unique matching
+      // submission near the posting time in the original bot thread.
+      const post = postId ? board.chatPost(botId, postId) : null;
+      if (post && post.origin !== "user") return null;
+      const run = post ? board.requireRun(post.runId) : board.firstRun(botId);
+      const summary = post?.summary ?? run.request;
+      if (!run.botThreadId || !summary.includes("[Image]")) return null;
+      const events = await bb.sdk.threads.events.list({
+        threadId: run.botThreadId, types: ["client/turn/requested"], order: post ? "desc" : "asc", limit: "100",
+      });
+      const matches = events.flatMap(event => {
+        if (!Number.isFinite(event.createdAt) || Math.abs(event.createdAt - (post?.createdAt ?? run.createdAt)) > 30000) return [];
+        const input = (event.data as Partial<FollowUpRequest> | undefined)?.input;
+        return Array.isArray(input) && requestText(input) === summary ? [chatParts(input)] : [];
+      });
+      return matches.length === 1 ? matches[0]! : null;
+    },
     async earlier({ botId, before }) {
       current(botId);
       return timeline(botId, before);
@@ -223,12 +258,15 @@ export function registerView(rt: Runtime): void {
         input.push({ type: "text", mentions: [], visibility: "agent-only", text: `[Bots] ${guidance}` });
         await bb.sdk.threads.send({ threadId: run.botThreadId, mode: request.mode, input });
         if (shared) board.saveOutline(run, shared);
-        return { id: board.post(run.id, "user", text, {
+        const post = board.post(run.id, "user", text, {
           ...(replyTo ? { replyTo } : {}),
           ...(questions.length ? { questions: Object.fromEntries(questions.map(q => [q.id, q.data.revision])) } : {}),
           ...(outlineOnly ? { outlineOnly: true } : {}),
           ...(run.status !== "running" ? { followUp: true } : {}),
-        }).id };
+        });
+        const parts = chatParts(request.input);
+        if (text.includes("[Image]")) board.saveChatImages(botId, post.id, parts ?? []);
+        return { id: post.id };
       });
     },
     async react({ botId, postId, reaction }) {
@@ -272,6 +310,8 @@ export function registerView(rt: Runtime): void {
         const { run } = await rt.startRun({ ...settings, request, bot, permissionMode }, {
           projectId, composer, environmentId: environment.type === "reuse" ? environment.environmentId : undefined,
         });
+        const parts = chatParts(input);
+        if (request.includes("[Image]")) board.saveChatImages(run.botId, 0, parts ?? []);
         return launched(run);
       };
       if (!draftId) return launch();

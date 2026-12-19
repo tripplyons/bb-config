@@ -292,6 +292,44 @@ describe("the Bots page", () => {
   const room = async (t: T) => t.harness.behavior.callRpc("room", { botId: "c1" }) as Promise<Room>;
   const rpc = (t: T, method: string, input: unknown) => t.harness.behavior.callRpc(method, input);
 
+  it("persists chat images across reload without copying them into board summaries", async () => {
+    const t = await setup();
+    const data = launch();
+    const image = { type: "image", url: "data:image/png;base64,aGVsbG8=" };
+    const local = { type: "localImage", path: "uploads/sample.png" };
+    const input = [...data.composer.input, local, image];
+    await rpc(t, "launch", { ...data, composer: { ...data.composer, input } });
+    expect(t.spawns[0]).toMatchObject({ input: [...input, expect.objectContaining({ visibility: "agent-only" })] });
+    const { id } = await rpc(t, "say", { botId: "c1", request: { ...message(""), input: [image] } }) as { id: number };
+    expect(t.sends.at(-1)?.input[0]).toEqual(image);
+    await t.reload();
+    const state = await room(t);
+    expect(state.timeline.first?.text).toBe("Make the build faster\n[Image]\n[Image]");
+    expect(JSON.stringify(state)).not.toContain(image.url);
+    expect(await rpc(t, "chatImages", { botId: "c1", postId: 0 })).toEqual([
+      { text: "Make the build faster" }, { path: local.path }, { url: image.url },
+    ]);
+    expect(await rpc(t, "chatImages", { botId: "c1", postId: id })).toEqual([{ url: image.url }]);
+  });
+
+  it("recovers only unambiguous legacy chat images from visible turn input", async () => {
+    const t = await setup();
+    const bot = await startRun(t);
+    await rpc(t, "say", { botId: "c1", request: message("Look\n[Image]") });
+    const post = (await room(t)).timeline.items.at(-1)!;
+    const event = { type: "client/turn/requested", createdAt: post.createdAt, data: { input: [
+      ...message("Look").input, { type: "localImage", path: "sample.png" },
+      { type: "localImage", path: "hidden.png", visibility: "agent-only" },
+    ] } };
+    const read = () => rpc(t, "chatImages", { botId: "c1", postId: post.id });
+    t.threadEvents.set(bot, [event]);
+    expect(await read()).toBeNull(); // The user literally typed "[Image]".
+    t.bb.storage.database().prepare("DELETE FROM chat_images WHERE post_id = ?").run(post.id);
+    expect(await read()).toEqual([{ text: "Look" }, { path: "sample.png" }]);
+    t.threadEvents.set(bot, [event, event]);
+    expect(await read()).toBeNull();
+  });
+
   it("keeps outline drafts private through reload, failures and thread changes", async () => {
     const t = await setup();
     const bot = await startRun(t);
@@ -658,7 +696,7 @@ describe("the Bots page", () => {
     await ask("Use npm.");
     await t.call("bots_post", {text:"Checking the test command."}, bot);
     expect(isError(await t.call("bots_set_goals", {add:["Explain how to run tests"]}, bot))).toBe(false);
-    expect((await room(t)).board.run.request).toBe("Document the test command too.\n\nUse npm.");
+    expect((await room(t)).board.run.request).toBe("Document the test command too.\n\nQ: Include commands?\nA: Yes\n\nUse npm.");
     expect((await room(t)).outline.items[0].text).toBe("Build");
     expect((await room(t)).earlierDecisions).toMatchObject([{ id: q.id, data: { topicId: 1, answer: "Yes" } }]);
     await check("thr_4","thr_5","Test with npm test.\n");
@@ -670,7 +708,7 @@ describe("the Bots page", () => {
       .toEqual([[t.worktree("thr_2")], [t.worktree("thr_4")]]);
     expect(state.timeline.items.some(n => n.kind === "review" || n.kind === "intent")).toBe(false);
     expect(state.board.nodes.some(n => n.kind === "review" && n.status === "complete")).toBe(true);
-    expect(state.timeline.items.filter(n => n.origin === "user").map(n => n.summary)).toEqual(["What changed?", "Document the test command too.", "Use npm."]);
+    expect(state.timeline.items.filter(n => n.origin === "user").map(n => n.summary)).toEqual(["What changed?", "Document the test command too.", "Yes", "Use npm."]);
     expect(t.spawns).toHaveLength(5);
     expect(readFileSync(join(t.checkout, "notes.txt"), "utf8")).toContain("Build with npm run build.\nTest with npm test.");
   });
@@ -716,6 +754,48 @@ describe("the Bots page", () => {
     expect(state.board.run).toMatchObject({ id: "r1", status: "complete" });
     expect(t.spawns).toHaveLength(2);
     expect(t.sends).toHaveLength(before + 1);
+  });
+
+  it("accepts a delivered decision as fresh input only until the bot replies or starts work", async () => {
+    const t = await setup();
+    const bot = await startRun(t, { goals: ["Check notes"] });
+    await t.call("bots_request_review", {}, bot);
+    await t.call("bots_begin", {}, "thr_2");
+    await t.call("bots_submit_review", { status: "complete", feedback: "Checked notes",
+      checks: [{ verdict: "pass", kind: "content", evidence: "Notes exist" }] }, "thr_2");
+    expect(isError(await t.call("bots_finish_run", { status: "complete", summary: "Done" }, bot))).toBe(false);
+    await t.idle(bot, "Done");
+    const goals = () => t.call("bots_set_goals", { add: ["Use Parakeet by default"] }, bot);
+    const ask = async () => {
+      await t.call("bots_ask_user", { question: "Which caption default?" }, bot);
+      const q = (await room(t)).board.nodes.find(n => n.kind === "question" && n.status === "open")!;
+      return (answer: string | null, revision = 1) =>
+        rpc(t, "answer", { runId: "r1", answers: [{ questionId: q.id, revision, answer }] });
+    };
+    await (await ask())(null);
+    expect(isError(await goals())).toBe(true);
+    await (await ask())("Update the outline");
+    expect(isError(await goals())).toBe(true);
+    await (await ask())("Keep the current default");
+    await t.idle(bot, "Keeping it.");
+    expect(isError(await goals())).toBe(true);
+
+    const answer = await ask();
+    const choice = "Make Parakeet the default";
+    await expect(answer(choice, 2)).rejects.toThrow(/changed or closed/);
+    expect(isError(await goals())).toBe(true);
+    t.failures.send = true;
+    expect(await answer(choice)).toMatchObject({ sent: [] });
+    t.failures.send = false;
+    expect(isError(await goals())).toBe(true);
+    await answer(choice);
+    expect(t.sends.at(-1)?.input[0]?.text).toContain("bots_set_goals");
+    expect((await room(t)).board.run).toMatchObject({ id: "r1", status: "complete" });
+    expect(isError(await goals())).toBe(false);
+    expect((await room(t)).board.run).toMatchObject({
+      id: "r2", status: "running", request: "Q: Which caption default?\nA: Make Parakeet the default",
+    });
+    await expect(answer(choice)).rejects.toThrow(/closed/);
   });
 
   it("delivers decisions to the current bot after completion without restarting work", async () => {

@@ -149,6 +149,7 @@ export const MIGRATIONS: string[] = [
     archived_at INTEGER NOT NULL
   )`,
   `CREATE TABLE outlines (bot_id TEXT PRIMARY KEY, state TEXT NOT NULL)`,
+  `CREATE TABLE chat_images (bot_id TEXT, post_id INTEGER, parts TEXT NOT NULL, PRIMARY KEY(bot_id, post_id))`,
 ];
 
 // ---------------------------------------------------------------- types
@@ -823,6 +824,23 @@ export class Board {
     const first = more ? null : this.db.prepare(`SELECT request AS text, created_at AS at
       FROM runs WHERE bot_id = ? ORDER BY seq LIMIT 1`).get(botId) as { text: string; at: number } | undefined;
     return { items, first: first ?? null, before: more ? items[0]!.id : null };
+  }
+
+  // Keep attachments out of board nodes, prompts and recurring room refreshes.
+  // Post zero is the first request, which lives on the run instead of a node.
+  saveChatImages(botId: string, postId: number, parts: unknown[]) {
+    this.db.prepare("INSERT INTO chat_images VALUES (?, ?, ?)").run(botId, postId, JSON.stringify(parts));
+  }
+
+  chatImages(botId: string, postId: number) {
+    const row = this.db.prepare("SELECT parts FROM chat_images WHERE bot_id = ? AND post_id = ?")
+      .get(botId, postId) as { parts: string } | undefined;
+    return row && JSON.parse(row.parts) as unknown;
+  }
+
+  firstRun(botId: string) {
+    const row = this.db.prepare("SELECT id FROM runs WHERE bot_id = ? ORDER BY seq LIMIT 1").get(botId) as { id: string };
+    return this.requireRun(row.id);
   }
 
   chatPost(botId: string, id: number): BoardNode {

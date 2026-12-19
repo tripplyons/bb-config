@@ -1,6 +1,6 @@
 import { Markdown, useRpc, useSdk } from "@get-bb/plugin-sdk/app";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { rpcContract, type NodeView, type Room, type Timeline } from "./rpc";
+import { rpcContract, type ChatParts, type NodeView, type Room, type Timeline } from "./rpc";
 import { Decision } from "./questions";
 import { Button, Problem, ThreadLink, errorText, remember, stored } from "./ui";
 
@@ -140,8 +140,56 @@ function ViewedPreview({ threadId, path, postedAt }: { postedAt: number; threadI
   }}/>;
 }
 
-function Post({ botId, n, author, reply, quote }: {
-  botId: string; quote?: NodeView; n: NodeView; author: (p: NodeView) => string; reply?: (n: NodeView) => void;
+function ChatImage({ projectId, part }: { projectId: string; part: { path: string } | { url: string } }) {
+  const sdk = useSdk();
+  const [source, setSource] = useState<string>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    // Resolve only uploaded project attachments. Never turn a path into a
+    // filesystem root or fetch a remote URL when opening a conversation.
+    if ("url" in part) {
+      if (/^data:image\/(png|jpeg|gif|webp|avif);base64,[a-z0-9+/]+=*$/i.test(part.url)) setSource(part.url);
+      else setFailed(true);
+      return;
+    }
+    const controller = new AbortController();
+    let url: string | undefined;
+    void sdk.projects.attachments.read({ projectId, path: part.path, signal: controller.signal }).then(file => {
+      if (controller.signal.aborted) return;
+      if (!/^image\/(png|jpeg|gif|webp|avif)$/i.test(file.mimeType)) return setFailed(true);
+      url = URL.createObjectURL(new Blob([new Uint8Array(file.bytes)], { type: file.mimeType }));
+      setSource(url);
+    }).catch(() => { if (!controller.signal.aborted) setFailed(true); });
+    return () => {
+      controller.abort();
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [sdk, projectId, part]);
+  if (failed) return <span>Image unavailable</span>;
+  return source && <img className="bots-chat-image" src={source} alt="Attached image" onError={() => setFailed(true)}/>;
+}
+
+function UserMessage({ botId, projectId, postId, text }: {
+  botId: string; projectId: string; postId: number; text: string;
+}) {
+  const rpc = useRpc<typeof rpcContract>();
+  const [parts, setParts] = useState<ChatParts | null>(null);
+  useEffect(() => {
+    if (!text.includes("[Image]")) return;
+    let active = true;
+    void rpc.call("chatImages", { botId, postId }).then(result => {
+      if (active) setParts(result);
+    }).catch(() => {}); // Keep the saved text when history is unavailable.
+    return () => { active = false; };
+  }, [botId, postId, text, rpc]);
+  if (!parts) return <Markdown content={text}/>;
+  return parts.map((part, index) => "text" in part
+    ? part.text && <Markdown key={index} content={part.text}/>
+    : <ChatImage key={index} projectId={projectId} part={part}/>);
+}
+
+function Post({ projectId, botId, n, author, reply, quote }: {
+  projectId: string; botId: string; quote?: NodeView; n: NodeView; author: (p: NodeView) => string; reply?: (n: NodeView) => void;
 }) {
   const rpc = useRpc<typeof rpcContract>();
   const [busy, setBusy] = useState(false);
@@ -179,7 +227,8 @@ function Post({ botId, n, author, reply, quote }: {
       target?.scrollIntoView?.({ block: "center" });
     }}>↩ {author(quote)} · {quote.summary}</button>}
     <div className="bots-bubble">
-      <MessageMarkdown messageId={self ? undefined : `bots-post-${n.id}`} imageWorkerIds={n.imageWorkerIds} recovered={n.recoveredImages} worktrees={n.imageRoots ?? []} content={n.summary} threadId={n.threadId}/>
+      {self ? <UserMessage botId={botId} projectId={projectId} postId={n.id} text={n.summary}/> :
+        <MessageMarkdown messageId={`bots-post-${n.id}`} imageWorkerIds={n.imageWorkerIds} recovered={n.recoveredImages} worktrees={n.imageRoots ?? []} content={n.summary} threadId={n.threadId}/>}
       {preview && n.threadId && <ViewedPreview postedAt={n.createdAt} key={`${n.threadId}:${preview}`} threadId={n.threadId} path={preview}/>}
     </div>
     {versions && <details className="bots-edits"><summary>Edited</summary>
@@ -240,11 +289,11 @@ export function Feed({ room, quote, choose }: {
   const messages: { id: number; at: number; by?: string; body: ReactNode }[] = [];
   if (start.first) messages.push({ id: 0, at: start.first.at, by: "user", body:
     <Bubble name="You" time={start.first.at} self>
-      <div className="bots-bubble"><Markdown content={start.first.text}/></div>
+      <div className="bots-bubble"><UserMessage botId={run.botId} projectId={room.projectId} postId={0} text={start.first.text}/></div>
     </Bubble>
   });
   for (const p of posts) {
-    messages.push({ id: p.id, at: p.createdAt, by: p.origin === "system" ? undefined : sender(p), body: <Post botId={run.botId} n={p} quote={visiblePosts.get(Number(p.data.replyTo))} author={author} reply={quote}/> });
+    messages.push({ id: p.id, at: p.createdAt, by: p.origin === "system" ? undefined : sender(p), body: <Post projectId={room.projectId} botId={run.botId} n={p} quote={visiblePosts.get(Number(p.data.replyTo))} author={author} reply={quote}/> });
   }
   for (const n of nodes) {
     if (n.kind === "question" && n.origin === "bot" && n.data.audience === "user") {
