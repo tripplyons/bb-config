@@ -5,8 +5,7 @@ cd "$(dirname "$0")"
 
 # ACP custom agents. Set these before plugins load, because a custom agent and
 # a plugin cannot register the same provider id.
-agents=$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])), separators=(",", ":")))' provider-acp/custom-agents.json)
-bb plugin config provider-acp set customAgents "$agents"
+./provider-acp/apply.py
 
 # Plugins: install missing ones, match enabled state, rebuild and reload
 # local ones whose build changed, and update git, npm, and catalog ones

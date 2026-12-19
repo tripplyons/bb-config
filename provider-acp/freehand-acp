@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run inside the same uv tool environment as `freehand`, not the project's Python.
+set -eu
+tools=$(uv tool dir)
+exec "$tools/freehand-ai/bin/python" -I "$(dirname "$0")/freehand_acp.py" "$@"
