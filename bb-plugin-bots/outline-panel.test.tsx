@@ -3,12 +3,15 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { editOutline, editorView, emptyOutline, type OutlineEdit, type Topic } from "./outline";
 import { Outline } from "./outline-panel";
-import type { Room } from "./rpc";
+import type { NodeView, Room } from "./rpc";
 
 const call = vi.hoisted(() => vi.fn());
-vi.mock("@get-bb/plugin-sdk/app", () => ({ useRpc: () => ({ call }), experimental_Icon: () => null }));
+vi.mock("@get-bb/plugin-sdk/app", () => ({ useRpc: () => ({ call }), experimental_Icon: () => null,
+  experimental_VoiceInputTextarea: ({ value, onValueChange }: { value: string; onValueChange: (s: string) => void }) =>
+    <textarea aria-label="Custom answer" value={value} onChange={e => onValueChange(e.target.value)}/>,
+}));
 vi.mock("./details", () => ({ CrewDetails: () => null }));
-vi.mock("./questions", () => ({ Decision: () => null, Decisions: () => null }));
+
 
 function topic(id: number, fields: Partial<Topic> = {}): Topic {
   return { id, text: "Topic " + id, parent: null, done: true, by: "bot", ...fields };
@@ -18,7 +21,7 @@ function panel(items: Topic[], pending: number[] = [], decision?: number) {
   const room = {
     archivedAt: null, earlierDecisions: [], outline: { version: 1, items, pending },
     board: { run: { botId: "test" }, nodes: decision ? [
-      { kind: "question", status: "open", data: { audience: "user", topicId: decision } },
+      { id: 1, summary: "Question", kind: "question", status: "open", data: { audience: "user", topicId: decision } },
     ] : [] },
   } as unknown as Room;
   return render(<Outline room={room}/>);
@@ -46,6 +49,48 @@ it("hides legacy completions immediately and expires each topic at 24 hours whil
   act(() => vi.advanceTimersByTime(100));
   expect(view.queryByText("Topic 3")).toBeNull();
   expect(items).toHaveLength(3);
+});
+
+it("expires linked and standalone answers from answer time without losing drafts or history", () => {
+  vi.useFakeTimers();
+  const asked = Date.now();
+  const question = (id: number, topicId?: number): NodeView => ({
+    id, kind: "question", status: "open", summary: `Question ${id}`, detail: null, origin: "bot", threadId: null,
+    createdAt: asked, updatedAt: asked, data: { audience: "user", topicId, revision: 1 },
+  });
+  const nodes = [question(1, 1), question(2), question(3)];
+  const room = {
+    archivedAt: null, earlierDecisions: [], outline: { version: 1, items: [topic(1, { done: false })], pending: [] },
+    board: { run: { botId: "test", id: "r1" }, nodes },
+  } as unknown as Room;
+  const view = render(<Outline room={room}/>);
+  act(() => vi.advanceTimersByTime(90_000_000));
+  expect(view.getByText("Needs you · 3")).toBeTruthy();
+  const answeredAt = Date.now();
+  for (const q of nodes.slice(0, 2)) {
+    q.status = "answered";
+    q.updatedAt = answeredAt + 100;
+    q.data = { ...q.data, answeredAt, answer: `Answer ${q.id}` };
+  }
+  room.earlierDecisions.push({ ...question(4), status: "answered", updatedAt: answeredAt - 1,
+    data: { audience: "user", answer: "Legacy answer" } });
+  view.rerender(<Outline room={room}/>);
+  expect(view.getByText("Legacy answer")).toBeTruthy();
+  fireEvent.click(view.getByText("Needs you · 1"));
+  fireEvent.change(view.getByLabelText("Custom answer"), { target: { value: "Unsent reply" } });
+  act(() => vi.advanceTimersByTime(86_399_999));
+  expect(view.queryByText("Legacy answer")).toBeNull();
+  expect(view.getByText("Answer 1").closest("li")?.textContent).toContain("Topic 1");
+  expect(view.getByText("Answer 2")).toBeTruthy();
+  act(() => vi.advanceTimersByTime(1));
+  expect(view.queryByText(/^Answer /)).toBeNull();
+  expect(view.getByText("Question 3")).toBeTruthy();
+  expect(view.getByDisplayValue("Unsent reply")).toBeTruthy();
+  expect(room.board.nodes.map(q => q.data.answer)).toEqual(["Answer 1", "Answer 2", undefined]);
+  view.unmount();
+  const reload = render(<Outline room={JSON.parse(JSON.stringify(room))}/>);
+  expect(reload.queryByText(/answer/i, { selector: "strong" })).toBeNull();
+  expect(reload.getByText("Needs you · 1 · 1 drafted")).toBeTruthy();
 });
 
 it("keeps ancestors, pending edits and open decisions, protecting hidden children", () => {

@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+export const OUTLINE_RETENTION_MS = 86_400_000;
+
 const id = z.number().int().positive();
 const version = z.number().int().nonnegative();
 const text = z.string().trim().min(1).max(2000);

@@ -10,7 +10,7 @@
 //   proves        fact/hint → goal
 //   depends_on    intent → intent      (the downstream intent waits for it)
 
-import { emptyOutline, outlineState, type OutlineState } from "./outline.js";
+import { OUTLINE_RETENTION_MS, emptyOutline, outlineState, type OutlineState } from "./outline.js";
 import type Database from "better-sqlite3";
 import { defaultBotTitle } from "./titles.js";
 import { intentTimes, type IntentTimes } from "./format.js";
@@ -802,9 +802,11 @@ export class Board {
   earlierDecisions(run: Run): BoardNode[] {
     const rows = this.db.prepare(`SELECT n.* FROM nodes n JOIN runs r ON r.id = n.run_id
       WHERE r.bot_id = ? AND r.id <> ? AND n.kind = 'question' AND n.status = 'answered'
-      AND json_extract(n.data, '$.audience') = 'user' AND json_extract(n.data, '$.topicId') IS NOT NULL
-      ORDER BY n.updated_at DESC, n.id DESC LIMIT 50`).all(run.botId, run.id) as Row[];
-    return rows.reverse().map(toNode);
+      AND json_extract(n.data, '$.audience') = 'user'
+      AND CASE WHEN json_type(n.data, '$.answeredAt') IN ('integer', 'real')
+        THEN json_extract(n.data, '$.answeredAt') ELSE n.updated_at END > ?
+      ORDER BY n.updated_at, n.id`).all(run.botId, run.id, this.now() - OUTLINE_RETENTION_MS) as Row[];
+    return rows.map(toNode);
   }
 
   // The chat outlives individual work and model changes. Page only visible

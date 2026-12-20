@@ -2,7 +2,7 @@ import { useRpc } from "@get-bb/plugin-sdk/app";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { z } from "zod";
 import { CrewDetails } from "./details";
-import { type OutlineEdit, type OutlineView, type Topic } from "./outline";
+import { OUTLINE_RETENTION_MS, type OutlineEdit, type OutlineView, type Topic } from "./outline";
 import { Decision, Decisions } from "./questions";
 import { rpcContract, type Room } from "./rpc";
 import { Button, Problem, errorText, useDraft, wire } from "./ui";
@@ -32,11 +32,27 @@ export function Outline({ room }: { room: Room }) {
   const [busy, wait] = useState(false);
   const [confirm, remove] = useState<number>();
   const [discard, confirmDiscard] = useState<number>();
-  const questions = [...room.earlierDecisions, ...nodes.filter(n => n.kind === "question" && n.data.audience === "user")];
+  const now = Date.now();
+  let nextExpiry = Infinity;
+  function recent(time: number) {
+    const expiry = time + OUTLINE_RETENTION_MS;
+    if (expiry <= now) return false;
+    nextExpiry = Math.min(nextExpiry, expiry);
+    return true;
+  }
+  const current = (q: typeof nodes[number]) => {
+    if (q.kind !== "question" || q.status !== "answered") return true;
+    const at = q.data.answeredAt;
+    return recent(typeof at === "number" && Number.isFinite(at) ? at : q.updatedAt);
+  };
+  const outlineNodes = nodes.filter(current);
+  const questions = [...room.earlierDecisions.filter(current),
+    ...outlineNodes.filter(n => n.kind === "question" && n.data.audience === "user")];
   const open = questions.filter(n => n.status === "open");
+  const answered = questions.filter(n => n.status === "answered");
   const editing = !archived && draft;
   const retained = new Set(pending);
-  for (const q of open) if (typeof q.data.topicId === "number") retained.add(q.data.topicId);
+  for (const q of [...open, ...answered]) if (typeof q.data.topicId === "number") retained.add(q.data.topicId);
   if (editing) {
     if (draft.id) retained.add(draft.id);
     if (draft.parent) retained.add(draft.parent);
@@ -44,16 +60,12 @@ export function Outline({ room }: { room: Room }) {
   }
 
   // In reverse preorder each visible child can keep its ancestors in the tree.
-  const now = Date.now();
-  let nextExpiry = Infinity;
   const parents = new Set<number>();
   for (const t of [...allItems].reverse()) {
     if (t.parent) parents.add(t.parent);
     if (t.done && !retained.has(t.id)) {
       // Legacy completions without a timestamp are already expired.
-      const expiry = t.completedAt === undefined ? 0 : t.completedAt + 86_400_000;
-      if (expiry <= now) continue;
-      nextExpiry = Math.min(nextExpiry, expiry);
+      if (t.completedAt === undefined || !recent(t.completedAt)) continue;
     }
     retained.add(t.id);
     if (t.parent) retained.add(t.parent);
@@ -61,7 +73,7 @@ export function Outline({ room }: { room: Room }) {
   const [tick, refresh] = useReducer(n => n + 1, 0);
   useEffect(() => {
     if (!Number.isFinite(nextExpiry)) return;
-    const timer = setTimeout(refresh, Math.min(86_400_000, Math.max(0, nextExpiry - Date.now())));
+    const timer = setTimeout(refresh, Math.min(OUTLINE_RETENTION_MS, Math.max(0, nextExpiry - Date.now())));
     return () => clearTimeout(timer);
   }, [nextExpiry, tick]);
 
@@ -266,6 +278,8 @@ export function Outline({ room }: { room: Room }) {
     </div>
     <div className="bots-branches">
       {!inline && decisions}
+      {answered.filter(q => typeof q.data.topicId !== "number" || !index.has(q.data.topicId))
+        .map(q => <Decision key={q.id} q={q} showAnswer/>)}
       {root && <nav aria-label="Topic path">
         <button onClick={() => zoomTo(null)}>All topics</button>
         {path.slice(0,-1).map(t => <button key={t.id} onClick={() => zoomTo(t.id)}>{t.text}</button>)}
@@ -282,7 +296,7 @@ export function Outline({ room }: { room: Room }) {
         <summary><span>Crew details</span> <span className="bots-light">· {run.status}</span>
           <span className="block bots-light truncate">{run.title}</span>
         </summary>
-        <CrewDetails data={room.board}/>
+        <CrewDetails data={{ ...room.board, nodes: outlineNodes }}/>
       </details>
     </div>
   </div>;

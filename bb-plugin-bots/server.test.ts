@@ -8,6 +8,7 @@ import {
   makePluginAgentConfigurationContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
+import { Board, defaultRunSettings } from "./board.js";
 import { smoke } from "./git.js";
 import type { BoardView, Room } from "./rpc.js";
 import plugin, { BOT_TOOLS, REVIEWER_TOOLS, START_TOOLS, WORKER_TOOLS } from "./server.js";
@@ -917,6 +918,57 @@ describe("the Bots page", () => {
     expect(text(await t.call("bots_overview", {}, "thr_3"))).toContain("Confirmed");
     expect(await rpc(t, "configure", { runId: "r1", changes: { freshThread: true } })).toMatchObject({ threadId: "thr_4" });
     expect((await t.configure("thr_3")).tools).toEqual([]);
+  });
+
+  it("keeps all 51 earlier answers until each reaches 24 hours", async () => {
+    const t = await setup();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    const board = new Board(t.bb.storage.database());
+    const run = (botId?: string) => board.createRun({
+      botId, projectId: "proj_1", originThreadId: null, environmentId: null, title: "Test",
+      request: "Test", settings: defaultRunSettings(), deadlineAt: null,
+    });
+    const first = run();
+    const start = Date.now();
+    const ids = Array.from({ length: 51 }, (_, i) => {
+      vi.setSystemTime(start + i * 1000);
+      return board.addNode({ runId: first.id, kind: "question", status: "answered", origin: "bot",
+        summary: `Q${i}`, data: { audience: "user", answer: `A${i}`, ...(i === 0 && { topicId: 1 }),
+          ...(i !== 50 && { answeredAt: Date.now() }) }, // Last answer predates answeredAt support.
+      }).id;
+    });
+    board.updateRun(first.id, { status: "complete" });
+    board.updateRun(run(first.botId).id, { botThreadId: "thr_1" });
+    const visible = async () => (await room(t)).earlierDecisions.map(q => q.id);
+    const expiry = start + 86_400_000;
+    expect(await visible()).toHaveLength(51);
+    board.updateNode(ids[0], { detail: "Edited after answering" });
+    vi.setSystemTime(expiry - 1);
+    expect(await visible()).toEqual(expect.arrayContaining(ids));
+    vi.setSystemTime(expiry);
+    expect(await visible()).toEqual(ids.slice(1));
+    vi.setSystemTime(expiry + 49_999);
+    expect(await visible()).toEqual(ids.slice(50));
+    vi.setSystemTime(expiry + 50_000);
+    expect(await visible()).toEqual([]);
+    expect(board.chatPage(first.botId).items.map(q => q.id)).toEqual(ids);
+  });
+
+  it("keeps standalone answers and their delivery time in history after Outline expiry", async () => {
+    const t = await setup();
+    const bot = await startRun(t);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    await t.call("bots_ask_user", { question: "Which color?" }, bot);
+    const q = (await room(t)).board.nodes.find(n => n.kind === "question")!;
+    vi.setSystemTime(q.createdAt + 90_000_000);
+    const answeredAt = Date.now();
+    await rpc(t, "answer", { runId: "r1", answers: [{ questionId: q.id, revision: 1, answer: "Blue" }] });
+    vi.setSystemTime(answeredAt + 86_400_000);
+    const state = await room(t);
+    expect(state.board.nodes.find(n => n.id === q.id)).toMatchObject({ status: "answered", data: { answeredAt, answer: "Blue" } });
+    expect(state.timeline.items.find(n => n.id === q.id)?.data.answer).toBe("Blue");
   });
 
   it("records explicit chat answers once, never invented or outdated answers", async () => {
