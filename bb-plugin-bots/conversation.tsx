@@ -9,7 +9,7 @@ import { Feed } from "./feed";
 import { Settings } from "./profile";
 import { Decisions } from "./questions";
 import { rpcContract, type NodeView, type Room } from "./rpc";
-import { Avatar, Button, Problem, ThreadLink, directory, errorText, useBotArchive, wire } from "./ui";
+import { Avatar, Button, Problem, ThreadLink, directory, errorText, remember, stored, useBotArchive, wire } from "./ui";
 
 function Stop({ runId, close }: { runId: string; close: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
@@ -124,7 +124,12 @@ type Drawer = "Outline" | "Settings";
 function Conversation({ room }: { room: Room }) {
   const nav = useBbNavigate();
   const archive = useBotArchive();
-  const [drawer, open] = useState<Drawer>();
+  const outlineKey = `outline.open.${room.board.run.botId}`;
+  const [drawer, setDrawer] = useState<Drawer | undefined>(() => stored(outlineKey) === "1" ? "Outline" : undefined);
+  function open(next: Drawer | undefined) {
+    remember(outlineKey, next === "Outline" ? "1" : null);
+    setDrawer(next);
+  }
   const [stop, confirm] = useState<string>();
   const run = room.board.run;
   const archived = room.archivedAt !== null;
@@ -137,7 +142,7 @@ function Conversation({ room }: { room: Room }) {
 
   useEffect(() => {
     if (archived) {
-      open(d => d === "Settings" ? undefined : d);
+      setDrawer(d => d === "Settings" ? undefined : d);
       confirm(undefined);
     }
   }, [archived]);

@@ -1,11 +1,32 @@
-import { describe, expect, it } from "vitest";
-import { editOutline, editorView, emptyOutline, readOutline, shareOutline, type OutlineState } from "./outline";
+import { describe, expect, it, vi } from "vitest";
+import { editOutline, editorView, emptyOutline, outlineState, readOutline, shareOutline, type OutlineState } from "./outline";
 
 function add(state: OutlineState, text: string, parent: number | null = null) {
   return editOutline(state, { op: "add", text, parent }, "bot");
 }
 
 describe("shared outline", () => {
+  it("timestamps transitions in both copies and resets the clock on re-completion", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100);
+    try {
+      let state = add(add(emptyOutline(), "A"), "B");
+      const check = { op: "check", id: 1, done: true } as const;
+      state = editOutline(state, { op: "edit", id: 2, text: "Draft" }, "user");
+      state = outlineState.parse(editOutline(state, check, "bot"));
+      expect(state.published[0].completedAt).toBe(100);
+      expect(state.draft?.[0].completedAt).toBe(100);
+      clock.mockReturnValue(200);
+      state = editOutline(state, check, "bot");
+      expect(state.published[0].completedAt).toBe(100);
+      state = editOutline(state, { ...check, done: false }, "user");
+      expect(editorView(state).items[0]).not.toHaveProperty("completedAt");
+      state = editOutline(state, check, "user");
+      expect(editorView(state).pending).toContain(1);
+      expect(readOutline(state).items[0].completedAt).toBe(100);
+      expect(readOutline(shareOutline(state)).items[0].completedAt).toBe(200);
+    } finally { clock.mockRestore(); }
+  });
+
   it("orders subtrees, checks items and tracks removals by revision", () => {
     let state = add(add(add(emptyOutline(), "A"), "B"), "Child", 1);
     const since = state.revision;

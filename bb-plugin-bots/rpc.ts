@@ -158,6 +158,7 @@ const room = z.object({
   timeline,
   name: key, instructions: z.string(), checkout: z.string(), allowCommit: z.boolean(),
   archivedAt: z.number().nullable(),
+  permissionMode: permissionSchema.nullable(),
   bot: targetView, workersFollow: z.boolean(), reviewerFollows: z.boolean(), projectId: key, environmentId: key.nullable(),
   threads: z.array(z.object({ id: key, status: z.string(), pending: z.boolean() })),
 });

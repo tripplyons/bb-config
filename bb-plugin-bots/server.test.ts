@@ -21,6 +21,7 @@ type Spawn = {
   environment: { type: string; workspace?: { type?: string; baseBranch?: { name?: string } } };
   model?: string;
   providerId?: string;
+  permissionMode?: string;
   reasoningLevel?: string;
 };
 type Send = { threadId: string; mode: string; input: Array<{ text: string }> };
@@ -121,6 +122,9 @@ async function setup(opts: { settings?: Record<string, string | number | boolean
         },
         spawn: async (input: Spawn) => {
           if (failures.spawn) throw new Error("provider unavailable");
+          if (input.providerId === "acp-freehand" && !["accept-edits", "full"].includes(input.permissionMode ?? "")) {
+            throw new Error("Provider acp-freehand only supports accept-edits, full permission mode");
+          }
           next += 1;
           const id = `thr_${next}`;
           const parts = (input as Spawn & { input?: Array<{ text: string }> }).input;
@@ -828,6 +832,53 @@ describe("the Bots page", () => {
     expect(t.sends).toHaveLength(before);
     expect(await rpc(t, "bots", {})).toMatchObject([{ needs: 0 }]);
     expect((await room(t)).board.run).toMatchObject({ id: "r1", status: "complete" });
+    expect(t.spawns).toHaveLength(2);
+  });
+
+  it.each(["accept-edits", "full"])("switches to FreeHand with explicit %s and keeps it for the crew", async permissionMode => {
+    const t = await setup();
+    await startRun(t, { goals: ["Build passes"] });
+    const bot = { provider: "acp-freehand", model: "freehand" };
+    const changes = { bot, permissionMode };
+    await rpc(t, "configure", { runId: "r1", changes });
+    const expected = { providerId: bot.provider, permissionMode };
+    expect(t.spawns[1]).toMatchObject(expected);
+    await t.reload();
+    expect(await room(t)).toMatchObject({ permissionMode, bot, board: { run: {
+      botThreadId: "thr_2", settings: { workers: [bot], reviewer: bot },
+    } } });
+    await t.call("bots_dispatch", { intents: [{ name: "Build Engineer", summary: "Test" }] }, "thr_2");
+    expect(t.spawns[2]).toMatchObject(expected);
+    await rpc(t, "configure", { runId: "r1", changes: { freshThread: true } });
+    expect(t.spawns[3]).toMatchObject(expected);
+    await t.call("bots_record_fact", { facts: [observed("Build passes")] }, "thr_3");
+    await t.call("bots_finish_intent", { status: "done", summary: "Build passes." }, "thr_3");
+    expect(text(await t.call("bots_request_review", {}, "thr_4"))).toMatch(/started/);
+    expect(t.spawns[4]).toMatchObject({ ...expected, pluginMetadata: { role: "reviewer" } });
+  });
+
+  it("preserves the old thread and mode when a switch fails and never retries with more permissions", async () => {
+    const t = await setup();
+    const botThreadId = await startRun(t);
+    const changes = { bot: { provider: "acp-freehand" } };
+    await expect(rpc(t, "configure", { runId: "r1", changes })).rejects.toThrow(/only supports/);
+    t.failures.spawn = true;
+    await expect(rpc(t, "configure", { runId: "r1", changes: { ...changes, permissionMode: "full" } }))
+      .rejects.toThrow(/provider unavailable/);
+    expect(await room(t)).toMatchObject({ permissionMode: "auto", bot: { provider: "claude-code" }, board: { run: { botThreadId } } });
+    expect(t.spawns).toHaveLength(1);
+  });
+
+  it("only allows Settings to rotate the bot for a permission change", async () => {
+    const t = await setup();
+    const bot = await startRun(t);
+    await t.call("bots_configure", { permissionMode: "full" }, bot);
+    expect((await room(t)).permissionMode).toBe("auto");
+    expect(t.spawns).toHaveLength(1);
+    const changes = { permissionMode: "accept-edits" };
+    await rpc(t, "configure", { runId: "r1", changes });
+    expect(t.spawns[1]).toMatchObject(changes);
+    await rpc(t, "configure", { runId: "r1", changes });
     expect(t.spawns).toHaveLength(2);
   });
 

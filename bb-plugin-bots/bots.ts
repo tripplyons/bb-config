@@ -210,6 +210,7 @@ export function createBots(rt: Runtime): BotsApi {
       const settings: RunSettings = {
         ...current,
         name: changes.name ?? current.name,
+        permissionMode: caller ? current.permissionMode : changes.permissionMode ?? current.permissionMode,
         instructions: changes.instructions ?? current.instructions,
         parallel: changes.parallel ?? current.parallel,
         reviewParts: changes.reviewers ?? current.reviewParts,
@@ -223,7 +224,8 @@ export function createBots(rt: Runtime): BotsApi {
       if (settings.smokeCheck !== current.smokeCheck && board.countNodes(run.id, "intent", ["merging"])) {
         throw new BoardError("Wait for the current patch check to finish before changing the command.");
       }
-      const rotate = changes.freshThread || JSON.stringify(settings.bot) !== JSON.stringify(current.bot);
+      const rotate = changes.freshThread || settings.permissionMode !== current.permissionMode ||
+        JSON.stringify(settings.bot) !== JSON.stringify(current.bot);
       const renamed = settings.name !== current.name;
       if (renamed && !rotate && run.botThreadId) {
         await bb.sdk.threads.update({ threadId: run.botThreadId, title: `Bots · ${settings.name}` });

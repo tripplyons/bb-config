@@ -12,7 +12,7 @@ export const outlineEdit = z.discriminatedUnion("op", [
   z.object({ op: z.literal("remove"), id }),
 ]);
 export type OutlineEdit = z.infer<typeof outlineEdit>;
-const topic = z.object({ id, parent: id.nullable(), text, done: z.boolean(), by: z.enum(["user", "bot"]) });
+const topic = z.object({ id, parent: id.nullable(), text, done: z.boolean(), completedAt: z.number().int().nonnegative().optional(), by: z.enum(["user", "bot"]) });
 export type Topic = z.infer<typeof topic>;
 const topics = z.array(topic).max(2000);
 export const outlineView = z.object({ version, items: topics, pending: z.array(id) });
@@ -31,14 +31,20 @@ export function emptyOutline(): OutlineState {
 
 export class OutlineError extends Error {}
 
-function apply(items: Topic[], edit: OutlineEdit, next: number, by: Topic["by"]): Topic[] {
+function apply(items: Topic[], edit: OutlineEdit, next: number, by: Topic["by"], now: number): Topic[] {
   const rows = [...items];
   const index = edit.op === "add" ? -1 : rows.findIndex(t => t.id === edit.id);
   const item = rows[index];
   if (edit.op !== "add" && !item) throw new OutlineError("Topic no longer exists.");
   switch (edit.op) {
     case "edit": rows[index] = { ...item, by, text: edit.text }; break;
-    case "check": rows[index] = { ...item, by, done: edit.done }; break;
+    case "check": {
+      const updated = { ...item, by, done: edit.done };
+      if (!edit.done) delete updated.completedAt;
+      else if (!item.done) updated.completedAt = now;
+      rows[index] = updated;
+      break;
+    }
     case "remove":
       if (rows.some(t => t.parent === item.id)) throw new OutlineError("Move or remove child topics first.");
       rows.splice(index, 1);
@@ -86,7 +92,7 @@ function changed(old: Topic[], items: Topic[]) {
   const ids: number[] = [];
   for (const t of positioned(items)) {
     const was = saved.get(t.id);
-    if (!was || t.text !== was.text || t.done !== was.done || t.parent !== was.parent || t.after !== was.after) ids.push(t.id);
+    if (!was || t.text !== was.text || t.done !== was.done || t.completedAt !== was.completedAt || t.parent !== was.parent || t.after !== was.after) ids.push(t.id);
     saved.delete(t.id);
   }
   return [...ids, ...saved.keys()];
@@ -105,19 +111,20 @@ function publish(state: OutlineState, items: Topic[], draft: Topic[] | null) {
 }
 
 export function editOutline(state: OutlineState, edit: OutlineEdit, by: "user" | "bot"): OutlineState {
+  const now = Date.now();
   const next = state.next + Number(edit.op === "add");
   const { published, draft } = state;
   if (by === "user") {
-    const items = apply(draft ?? published, edit, state.next, by);
+    const items = apply(draft ?? published, edit, state.next, by, now);
     return { ...state, version: state.version + 1, next, draft: changed(published, items).length ? items : null };
   }
-  const items = apply(published, edit, state.next, by);
+  const items = apply(published, edit, state.next, by, now);
   // Apply unrelated bot updates to both copies. Never leak private text or
   // silently discard it when a competing edit reaches the same topic.
   if (draft && edit.op !== "add" && changed(published, draft).includes(edit.id)) {
     throw new OutlineError("This topic has pending edits. Leave it for the user.");
   }
-  const merged = draft && apply(draft, edit, state.next, by);
+  const merged = draft && apply(draft, edit, state.next, by, now);
   return publish({ ...state, next }, items, merged);
 }
 

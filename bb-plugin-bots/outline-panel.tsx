@@ -1,5 +1,5 @@
 import { useRpc } from "@get-bb/plugin-sdk/app";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef, useState } from "react";
 import { z } from "zod";
 import { CrewDetails } from "./details";
 import { type OutlineEdit, type OutlineView, type Topic } from "./outline";
@@ -20,10 +20,11 @@ export function Outline({ room }: { room: Room }) {
   const botId = run.botId;
   const archived = room.archivedAt !== null;
   const [saved, setSaved] = useState<OutlineView>();
-  const { items, pending, version } = saved && saved.version > room.outline.version ? saved : room.outline;
+  const { items: allItems, pending, version } = saved && saved.version > room.outline.version ? saved : room.outline;
   const [collapsed, fold] = useDraft<number[]>(`fold.${botId}`, [], v => folded.parse(v));
   const [draft, write] = useDraft<Editor | null>(`topic.${botId}`, null, v => editor.nullable().parse(v));
   const [zoom, focus] = useState<number | null>(null);
+  const [manual, setManual] = useState(false);
   const [search, find] = useState("");
   const [decision, select] = useState<number | null>(null);
   const pendingIds = new Set(pending);
@@ -31,12 +32,48 @@ export function Outline({ room }: { room: Room }) {
   const [busy, wait] = useState(false);
   const [confirm, remove] = useState<number>();
   const [discard, confirmDiscard] = useState<number>();
+  const questions = [...room.earlierDecisions, ...nodes.filter(n => n.kind === "question" && n.data.audience === "user")];
+  const open = questions.filter(n => n.status === "open");
+  const editing = !archived && draft;
+  const retained = new Set(pending);
+  for (const q of open) if (typeof q.data.topicId === "number") retained.add(q.data.topicId);
+  if (editing) {
+    if (draft.id) retained.add(draft.id);
+    if (draft.parent) retained.add(draft.parent);
+    if (draft.before) retained.add(draft.before);
+  }
+
+  // In reverse preorder each visible child can keep its ancestors in the tree.
+  const now = Date.now();
+  let nextExpiry = Infinity;
+  const parents = new Set<number>();
+  for (const t of [...allItems].reverse()) {
+    if (t.parent) parents.add(t.parent);
+    if (t.done && !retained.has(t.id)) {
+      // Legacy completions without a timestamp are already expired.
+      const expiry = t.completedAt === undefined ? 0 : t.completedAt + 86_400_000;
+      if (expiry <= now) continue;
+      nextExpiry = Math.min(nextExpiry, expiry);
+    }
+    retained.add(t.id);
+    if (t.parent) retained.add(t.parent);
+  }
+  const [tick, refresh] = useReducer(n => n + 1, 0);
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(refresh, Math.min(86_400_000, Math.max(0, nextExpiry - Date.now())));
+    return () => clearTimeout(timer);
+  }, [nextExpiry, tick]);
+
+  const items = allItems.filter(t => retained.has(t.id));
   const index = new Map(items.map(t => [t.id, t]));
   const children = new Map<number | null, Topic[]>();
   for (const t of items) {
     if (!children.has(t.parent)) children.set(t.parent, []);
     children.get(t.parent)!.push(t);
   }
+  // IDs increase on creation. Keep stored preorder intact for ancestry and manual moves.
+  if (!manual) for (const group of children.values()) group.sort((a, b) => b.id - a.id);
   const root = zoom && index.has(zoom) ? zoom : null;
   const path: Topic[] = [];
   for (let t = root ? index.get(root) : undefined; t; t = t.parent ? index.get(t.parent) : undefined) path.unshift(t);
@@ -48,8 +85,6 @@ export function Outline({ room }: { room: Room }) {
       if (t.parent) matches.add(t.parent);
     }
   }
-  const questions = [...room.earlierDecisions, ...nodes.filter(n => n.kind === "question" && n.data.audience === "user")];
-  const open = questions.filter(n => n.status === "open");
   const active = open.find(n => n.id === decision);
   const panel = useRef<HTMLDivElement>(null);
   const visible = (id: number) => {
@@ -70,7 +105,6 @@ export function Outline({ room }: { room: Room }) {
   const decisions = !archived && open.length > 0 && <div ref={panel}>
     <Decisions key={run.id} questions={open} focus={active?.id ?? null} runId={run.id} select={select} done={() => select(null)}/>
   </div>;
-  const editing = !archived && draft;
   const stale = editing && draft.version !== version;
   function zoomTo(id: number | null) {
     find("");
@@ -105,7 +139,7 @@ export function Outline({ room }: { room: Room }) {
       } });
       if (kind === "organize") setRequested(true);
       else {
-        setSaved({ items, pending: [], version: version + 1 });
+        setSaved({ items: allItems, pending: [], version: version + 1 });
         write(null);
       }
     } catch (cause) { report(errorText(cause)); }
@@ -125,11 +159,13 @@ export function Outline({ room }: { room: Room }) {
       if (d.id) void change({ op: "edit", id: d.id, text: d.text });
       else void change({ op: "add", parent: d.parent, before: d.before, text: d.text }, another);
     };
-    const siblings = children.get(d.parent) ?? [];
+    const siblings = (children.get(d.parent) ?? []).filter(t => visible(t.id));
     const i = siblings.findIndex(t => t.id === (d.id ?? d.before));
-    const previous = siblings[(i < 0 ? siblings.length : i) - 1];
+    // Enter leaves a fresh draft. Tab nests it under the most recent addition.
+    const previous = !manual && !d.id ? siblings[0] : siblings[(i < 0 ? siblings.length : i) - 1];
     const parent = d.parent && index.get(d.parent);
-    const peers = children.get(parent ? parent.parent : null) ?? [];
+    // The RPC insertion point always refers to manual order.
+    const peers = parent ? items.filter(t => t.parent === parent.parent) : [];
     function indent(out: boolean) {
       if (stale || (d.id && index.get(d.id)?.text !== d.text)) return;
       const target = out ? parent && { parent: parent.parent, before: peers[peers.indexOf(parent) + 1]?.id }
@@ -171,6 +207,7 @@ export function Outline({ room }: { room: Room }) {
     const i = siblings.indexOf(t);
     const closed = !query && collapsed.includes(t.id);
     const disabled = busy || !!editing;
+    const canMove = manual && !query && root !== t.id;
     const move = (before?: number) => change({ op: "move", id: t.id, parent: t.parent, before });
     const attached = questions.filter(q => q.data.topicId === t.id);
     return <li key={t.id}>
@@ -191,9 +228,9 @@ export function Outline({ room }: { room: Room }) {
         {renderEditor(draft)}
         {!stale && draft.text === t.text && <div className="bots-topic-actions">
           <Button disabled={busy} onClick={() => change({ op: "check", id: t.id, done: !t.done })}>{t.done ? "Reopen" : "Complete"}</Button>
-          {i > 0 && <Button disabled={busy} onClick={() => move(siblings[i-1].id)}>Move up</Button>}
-          {i < siblings.length - 1 && <Button disabled={busy} onClick={() => move(siblings[i+2]?.id)}>Move down</Button>}
-          {!kids.length && <Button disabled={busy} className="text-destructive" onClick={() => confirm === t.id ?
+          {canMove && i > 0 && <Button disabled={busy} onClick={() => move(siblings[i-1].id)}>Move up</Button>}
+          {canMove && i < siblings.length - 1 && <Button disabled={busy} onClick={() => move(siblings[i+2]?.id)}>Move down</Button>}
+          {!parents.has(t.id) && <Button disabled={busy} className="text-destructive" onClick={() => confirm === t.id ?
             change({ op: "remove", id: t.id }) : remove(t.id)}>{confirm === t.id ? "Confirm removal" : "Remove"}</Button>}
         </div>}
       </>}
@@ -208,6 +245,12 @@ export function Outline({ room }: { room: Room }) {
       <div className="flex items-center gap-1">
         <input aria-label="Search outline" type="search" className="bots-input min-w-0" placeholder="Find a topic or #tag"
           value={search} disabled={!!editing} onChange={e => find(e.target.value)}/>
+        <select aria-label="Outline order" title="Choose manual order to move topics up or down"
+          className="shrink-0 bg-transparent" value={manual ? "manual" : "newest"}
+          disabled={busy} onChange={e => setManual(e.target.value === "manual")}>
+          <option value="newest">Newest first</option>
+          <option value="manual">Manual order</option>
+        </select>
         {!archived && <Button className="shrink-0" disabled={busy || !!editing} onClick={() => add(root)}>Add topic</Button>}
       </div>
       {pending.length > 0 && !archived && <div className="flex flex-wrap gap-1 items-center">
@@ -227,11 +270,12 @@ export function Outline({ room }: { room: Room }) {
         <button onClick={() => zoomTo(null)}>All topics</button>
         {path.slice(0,-1).map(t => <button key={t.id} onClick={() => zoomTo(t.id)}>{t.text}</button>)}
       </nav>}
-      {!items.length && <div className="space-y-2">
+      {!allItems.length && <div className="space-y-2">
         <p className="bots-light">{room.name} updates priorities, decisions and open questions here as work progresses.</p>
         {!archived && !pending.length && (requested ? <p role="status">Asked {room.name} to organize the outline.</p> :
           <Button disabled={busy || !!editing} onClick={() => send("organize")}>Organize from chat</Button>)}
       </div>}
+      {!query && !!allItems.length && !items.length && <p className="bots-light">No active or recently completed topics.</p>}
       {query && !(root ? matches.has(root) : matches.size) && <p className="bots-light">No matching topics.</p>}
       <ul>{(root ? [index.get(root)!] : children.get(null) ?? []).map(t => branch(t, 0))}</ul>
       <details className="bots-crew-details">

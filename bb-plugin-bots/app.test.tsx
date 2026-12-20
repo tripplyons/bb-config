@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { MarkdownProps } from "@get-bb/plugin-sdk/app";
+import type { MarkdownProps, PluginProvidersState } from "@get-bb/plugin-sdk/app";
 import { loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, waitFor } from "@testing-library/react";
@@ -213,17 +213,26 @@ function conversation(): Room {
   board.nodeId = null;
   return {
     earlierDecisions: [], outline: { version: 0, items: [], pending: [] }, board, name: "Release Engineer", instructions: "", bot: { provider:"codex", model:"gpt-6.3-astra", reasoningLevel:"low" },
-    projectId: "proj_1", environmentId: "env_1", allowCommit: false, archivedAt: null, checkout: "/tmp/demo",
+    projectId: "proj_1", environmentId: "env_1", permissionMode: "auto", allowCommit: false, archivedAt: null, checkout: "/tmp/demo",
     workersFollow:true, reviewerFollows:true,
     timeline: {first:{text:board.run.request, at:board.run.createdAt}, before:null, items:[...board.nodes, node("post", "Fixed in the patch", {id: 40, threadId:"thr_1", origin:"bot", data: {versions: ["Checking the patch"]}})]},
     threads: [{id:"thr_1", status:"active", pending:false}, {id:"thr_2",status:"active",pending:true}],
   };
 }
+type Provider = PluginProvidersState["providers"][number];
+function provider(id: string, permissionModes: Provider["capabilities"]["permissionModes"]) {
+  return { id, capabilities: { permissionModes } } as Provider;
+}
+
 const page = async (subPath: string, rpc: Record<string,(input: unknown) => unknown>) => {
   const app = await loadPluginApp(() => import("./app"));
   const nav = app.navPanels.find(p => p.path === "chat")!;
   expect(nav).toMatchObject({ title: "Bots", experimental_hideFromNavigation: true });
-  return renderSlot(nav, {subPath}, {rpc});
+  return renderSlot(nav, {subPath}, {rpc, providers: { providers: [
+    provider("codex", ["auto", "accept-edits", "full"]),
+    provider("acp-freehand", ["accept-edits", "full"]),
+    provider("limited", ["accept-edits"]),
+  ] }});
 };
 
 describe("bot conversations", () => {
@@ -300,7 +309,7 @@ describe("bot conversations", () => {
     } finally { slot.lifecycle.unmount(); }
     const archived = await page("c1", { room: () => ({ ...state, archivedAt: now }) });
     try {
-      fireEvent.click(await archived.findByLabelText("Outline"));
+      await archived.findByRole("complementary", { name: "Outline" });
       expect(archived.getByText("Packaging").hasAttribute("disabled")).toBe(true);
       expect(archived.queryByText("Add topic")).toBeNull();
     } finally { archived.lifecycle.unmount(); }
@@ -525,6 +534,69 @@ I'm rendering all four new animations into one interactive player now.`;
     } finally {
       slot.lifecycle.unmount();
     }
+  });
+
+  it.each(["accept-edits", "full"])("requires a supported choice when switching to FreeHand with %s", async permissionMode => {
+    const configure = vi.fn().mockResolvedValue({ runId: "r1", botId: "c1", threadId: "thr_new" });
+    const slot = await page("c1", { room: conversation, configure });
+    fireEvent.click(await slot.findByLabelText("Settings"));
+    const select = slot.getByLabelText("Permission mode") as HTMLSelectElement;
+    expect(select.value).toBe("auto");
+    fireEvent.change(slot.getByLabelText("Provider ID"), { target: { value: "acp-freehand" } });
+    fireEvent.change(slot.getByLabelText("Model"), { target: { value: "freehand-model" } });
+    fireEvent.click(slot.getByText("Apply execution selection"));
+    expect(select.value).toBe("");
+    expect([...select.options].map(o => o.value)).toEqual(["", "accept-edits", "full"]);
+    fireEvent.click(slot.getByText("Save and switch"));
+    expect(configure).not.toHaveBeenCalled();
+    fireEvent.change(select, { target: { value: permissionMode } });
+    fireEvent.click(slot.getByText("Save and switch"));
+    await waitFor(() => expect(configure).toHaveBeenCalledWith({ runId: "r1", changes: {
+      bot: { provider: "acp-freehand", model: "freehand-model", reasoningLevel: "low" }, permissionMode,
+    } }));
+    slot.lifecycle.unmount();
+  });
+
+  it("keeps a compatible mode and filters out permissions unsupported by the reviewer", async () => {
+    const state = conversation();
+    state.permissionMode = "accept-edits";
+    state.reviewerFollows = false;
+    state.board.run.settings.reviewer = { provider: "limited", model: "review", reasoningLevel: null };
+    const configure = vi.fn().mockResolvedValue({ runId: "r1", botId: "c1", threadId: "thr_new" });
+    const slot = await page("c1", { room: () => state, configure });
+    fireEvent.click(await slot.findByLabelText("Settings"));
+    fireEvent.change(slot.getAllByLabelText("Provider ID")[0]!, { target: { value: "acp-freehand" } });
+    fireEvent.click(slot.getAllByText("Apply execution selection")[0]!);
+    const select = slot.getByLabelText("Permission mode") as HTMLSelectElement;
+    expect(select.value).toBe("accept-edits");
+    expect([...select.options].map(o => o.value)).toEqual(["accept-edits"]);
+    fireEvent.click(slot.getByText("Save and switch"));
+    await waitFor(() => expect(configure).toHaveBeenCalled());
+    expect(configure.mock.calls[0]![0].changes).not.toHaveProperty("permissionMode");
+    slot.lifecycle.unmount();
+  });
+
+  it("retains an explicit downgrade when the bot provider changes", async () => {
+    const state = conversation();
+    state.permissionMode = "full";
+    const slot = await page("c1", { room: () => state });
+    fireEvent.click(await slot.findByLabelText("Settings"));
+    const select = slot.getByLabelText("Permission mode") as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "accept-edits" } });
+    fireEvent.change(slot.getByLabelText("Provider ID"), { target: { value: "acp-freehand" } });
+    fireEvent.click(slot.getByText("Apply execution selection"));
+    expect(select.value).toBe("accept-edits");
+    slot.lifecycle.unmount();
+  });
+
+  it("switches threads for a permission change alone", async () => {
+    const configure = vi.fn().mockResolvedValue({ runId: "r1", botId: "c1", threadId: "thr_new" });
+    const slot = await page("c1", { room: conversation, configure });
+    fireEvent.click(await slot.findByLabelText("Settings"));
+    fireEvent.change(slot.getByLabelText("Permission mode"), { target: { value: "accept-edits" } });
+    fireEvent.click(slot.getByText("Save and switch"));
+    await waitFor(() => expect(configure).toHaveBeenCalledWith({ runId: "r1", changes: { permissionMode: "accept-edits" } }));
+    slot.lifecycle.unmount();
   });
 
   it("quotes the lead and routes the reply and a settings edit to the active bot", async () => {

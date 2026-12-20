@@ -174,8 +174,7 @@ export const startSchema = z.object({
 });
 export type StartInput = z.infer<typeof startSchema>;
 
-// Changes requested in chat and edits from the Bots page share one contract.
-export const configureSchema = modelsSchema.extend({
+export const agentConfigureSchema = modelsSchema.extend({
   name: nameSchema.optional(),
   instructions: instructionsSchema.optional(),
   bot: targetSchema.optional().describe("Change the bot's provider, model or effort. Starts a new thread in this conversation."),
@@ -185,6 +184,10 @@ export const configureSchema = modelsSchema.extend({
   setup: z.string().trim().max(1000).optional(),
   smokeCheck: z.string().trim().max(1000).optional(),
   allowCommit: z.boolean().optional().describe("Allow reviewed commits on the current branch? A request for multiple commits authorizes the whole series. Only change with the user's explicit permission."),
+});
+// Only Settings can change the thread permission mode.
+export const configureSchema = agentConfigureSchema.extend({
+  permissionMode: permissionSchema.optional(),
 });
 export type Configure = z.infer<typeof configureSchema>;
 

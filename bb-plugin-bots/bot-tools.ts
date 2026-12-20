@@ -7,7 +7,7 @@ import { span } from "./format.js";
 import * as git from "./git.js";
 import { reviewTitle } from "./titles.js";
 import { outlineOnlyRequest, reviewerBrief } from "./prompts.js";
-import { configureSchema, hasTarget, intentSchema, lessonSchema, mergeTarget, modelsSchema, targetSchema } from "./schemas.js";
+import { agentConfigureSchema, hasTarget, intentSchema, lessonSchema, mergeTarget, modelsSchema, targetSchema } from "./schemas.js";
 import { pausedUntil } from "./dispatch.js";
 import { message, REVIEW } from "./shared.js";
 import { targetArgs } from "./workspace.js";
@@ -142,7 +142,7 @@ export function registerBotTools(rt: Runtime): void {
     name: "bots_configure",
     labels: ["Updating the crew", "Updated the crew"],
     description: "Change the bot job title, instructions, crew size, verification commands, models or commit permission. Change models, cap, instructions and permission only at the user's explicit request. A new bot model or freshThread transfers the conversation to a new thread.",
-    parameters: configureSchema,
+    parameters: agentConfigureSchema,
     async execute(changes, ctx) {
       const run = await rt.requireBot(ctx.threadId, { finished: true });
       const next = await rt.configureBot(run.id, changes, ctx.threadId);

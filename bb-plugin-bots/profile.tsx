@@ -1,16 +1,17 @@
 import {
   experimental_NewThreadComposer as NewThreadComposer,
   experimental_ProviderModelPicker as ModelPicker,
+  experimental_useProviders as useProviders,
   experimental_useRpcQuery as useRpcQuery,
   useBbNavigate, useRpc, useSdk,
 } from "@get-bb/plugin-sdk/app";
 import { useState } from "react";
 import { z } from "zod";
 import { rpcContract, type Draft, type Model, type Room } from "./rpc";
-import { configureSchema, MAX_PARALLEL, type Configure, type TargetInput } from "./schemas";
+import { configureSchema, MAX_PARALLEL, permissionSchema, type Configure, type TargetInput } from "./schemas";
 import { Avatar, Button, Problem, errorText, useDraft, wire } from "./ui";
 
-type Profile = Omit<Configure, "allowCommit" | "freshThread">;
+type Profile = Omit<Configure, "allowCommit" | "freshThread" | "permissionMode">;
 type Defaults = { draft: Draft | null; parallel: number; reviewers: number; hostId: string | null; providerId: string | null };
 
 function fromModel(model: Model): TargetInput {
@@ -169,7 +170,7 @@ function Setup({ defaults, draftId }: { defaults: Defaults; draftId?: string }) 
     reviewers: Math.min(request?.reviewers ?? defaults.reviewers, request?.parallel ?? defaults.parallel),
     bot: request?.bot ?? draft?.target, workers: request?.workers, reviewer: request?.reviewer,
     setup: request?.setup, smokeCheck: request?.smokeCheck,
-  }, v => configureSchema.omit({ allowCommit: true, freshThread: true }).extend({ name: z.string().max(48).optional() }).parse(v));
+  }, v => configureSchema.omit({ allowCommit: true, freshThread: true, permissionMode: true }).extend({ name: z.string().max(48).optional() }).parse(v));
   const seed = request?.bot ?? draft?.target;
   return <div className="bots-setup-scroll">
     <div className="bots-setup">
@@ -217,6 +218,11 @@ export function NewBot({ draftId }: { draftId?: string }) {
   return <Setup defaults={q.data} draftId={draftId}/>;
 }
 
+function crewProviders(profile: Profile) {
+  const providers = [profile.bot, ...(profile.workers ?? []), profile.reviewer].map(t => t?.provider ?? profile.bot?.provider);
+  return [...new Set(providers)].filter(Boolean);
+}
+
 export function Settings({ room, close }: { room: Room; close: () => void }) {
   const rpc = useRpc<typeof rpcContract>();
   const [base] = useState(() => fromRoom(room));
@@ -227,13 +233,25 @@ export function Settings({ room, close }: { room: Room; close: () => void }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const run = room.board.run;
-  const nextThread = fresh || JSON.stringify(v.bot) !== JSON.stringify(base.bot);
+  const directory = useProviders();
+  const [choice, setChoice] = useState<z.infer<typeof permissionSchema>>();
+  const providers = crewProviders(v);
+  const capabilities = providers.map(id => directory.providers.find(p => p.id === id)?.capabilities.permissionModes);
+  const known = directory.status === "ready" && providers.length > 0 && capabilities.every(modes => modes);
+  const modes = known ? permissionSchema.options.filter(mode => capabilities.every(list => list?.includes(mode))) : [];
+  const selected = choice ?? room.permissionMode;
+  const mode = selected && modes.includes(selected) ? selected : "";
+  const modeChanged = mode !== "" && mode !== room.permissionMode;
+  const nextThread = fresh || modeChanged || JSON.stringify(v.bot) !== JSON.stringify(base.bot);
+  const providersChanged = JSON.stringify(providers) !== JSON.stringify(crewProviders(base));
+  const needsMode = !mode && (providersChanged || !!choice || (nextThread && known && !!room.permissionMode));
   const apply = async () => {
     const changes: Configure = Object.fromEntries(Object.entries(v).filter(([key, value]) =>
       JSON.stringify(value) !== JSON.stringify(base[key as keyof Profile])));
     if ("workers" in changes && !v.workers) changes.workers = [{}];
     if ("reviewer" in changes && !v.reviewer) changes.reviewer = {};
     if (allowCommit !== room.allowCommit) changes.allowCommit = allowCommit;
+    if (modeChanged) changes.permissionMode = mode;
     if (fresh) changes.freshThread = true;
     setBusy(true);
     setError("");
@@ -250,20 +268,31 @@ export function Settings({ room, close }: { room: Room; close: () => void }) {
     <div className="bots-settings-fields">
       <p className="bots-light bots-path">{room.checkout}</p>
       <Fields value={v} update={update} room={room}/>
+      <label className="bots-field">Permission mode
+        <select className="bots-input" disabled={!modes.length} value={mode}
+          onChange={e => setChoice(permissionSchema.parse(e.target.value))}>
+          {!mode && <option disabled value="">{directory.status === "loading" ? "Loading permissions…"
+            : !known ? "Permissions unavailable" : !modes.length ? "No shared permission mode" : "Choose a permission mode"}</option>}
+          {modes.map(m => <option key={m} value={m}>{m}</option>)}
+        </select>
+      </label>
+      <p className="bots-light">{known && !modes.length
+        ? "Choose providers that support a common permission mode."
+        : "Applies to the new bot thread and future workers and reviewers."}</p>
       <label className="bots-grant">
         <input type="checkbox" checked={fresh} onChange={e => setFresh(e.target.checked)} />
         Start a fresh bot thread
       </label>
       <p className="bots-light">{nextThread
         ? "The new thread takes over this conversation. The crew, decisions and checkout stay in place."
-        : "Changing the bot model starts a new thread. Active workers keep their current models."}</p>
+        : "Changing the bot model or permission mode starts a new thread. Active workers keep their current models."}</p>
       <CommitChoice value={allowCommit} change={setAllowCommit} />
     </div>
     <footer>
       {error && <Problem message={error} />}
       <div className="flex flex-wrap justify-end gap-2">
         <Button disabled={busy} onClick={close}>Cancel</Button>
-        <Button className="bots-primary" disabled={busy} onClick={() => void apply()}>{busy ? "Saving…" : nextThread ? "Save and switch" : "Save settings"}</Button>
+        <Button className="bots-primary" disabled={busy || needsMode} onClick={() => void apply()}>{busy ? "Saving…" : nextThread ? "Save and switch" : "Save settings"}</Button>
       </div>
     </footer>
   </div>;

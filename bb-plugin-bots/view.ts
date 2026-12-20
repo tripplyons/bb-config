@@ -190,6 +190,7 @@ export function registerView(rt: Runtime): void {
         timeline: timeline(botId), board: detail, threads, outline: editorView(board.outline(botId)),
         earlierDecisions: board.earlierDecisions(run).map(nodeView),
         name: run.settings.name, instructions: run.settings.instructions, checkout: run.settings.checkout,
+        permissionMode: run.settings.permissionMode,
         workersFollow: run.settings.workersFollow, reviewerFollows: run.settings.reviewerFollows,
         allowCommit: run.settings.allowCommit, archivedAt: board.archivedAt(botId), bot: target(run.settings.bot),
         projectId: run.projectId, environmentId: run.environmentId,
