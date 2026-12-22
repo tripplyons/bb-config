@@ -406,6 +406,8 @@ describe("auto-sidebar thread list slot", () => {
 
     const lines = (id: string, kind: string) =>
       rowOf(id).querySelectorAll(`[data-tree-line="${kind}"]`).length;
+    const elbowWidth = (id: string) =>
+      (rowOf(id).querySelector('[data-tree-line="elbow"]') as HTMLElement).style.width;
 
     // Root has no left gutter, but shows a parent-stem down to its expanded children.
     expect(rowOf("thr_root").querySelector("[data-tree-gutter]")).toBeNull();
@@ -416,8 +418,8 @@ describe("auto-sidebar thread list slot", () => {
     expect(lines("thr_w1", "elbow")).toBe(1);
     expect(lines("thr_w1", "trunk")).toBe(1);
     expect(lines("thr_w1", "parent-stem")).toBe(1);
-    // Its chevron takes the slot, so it has no leaf arm or spacer.
-    expect(lines("thr_w1", "leaf-arm")).toBe(0);
+    // Its chevron takes the slot, so its arm ends at the gutter and it has no spacer.
+    expect(elbowWidth("thr_w1")).toBe("0.375rem");
     expect(rowOf("thr_w1").querySelector("[data-tree-spacer]")).toBeNull();
 
     // Grandchildren under the middle sibling carry the ancestor guide line.
@@ -428,8 +430,14 @@ describe("auto-sidebar thread list slot", () => {
     expect(lines("thr_s2", "trunk")).toBe(0);
 
     // Nested rows without children reserve the chevron slot and extend the arm across it.
-    expect(lines("thr_s1", "leaf-arm")).toBe(1);
+    expect(elbowWidth("thr_s1")).toBe("1.625rem");
     expect(rowOf("thr_s1").querySelector("[data-tree-spacer]")).toBeTruthy();
+
+    // Fills and borders round to different widths at a fractional zoom, so use only borders.
+    for (const line of slot.container.querySelectorAll("[data-tree-line]")) {
+      expect(line.className).toMatch(/\bborder-l\b/);
+      expect(line.className).not.toMatch(/\bbg-|\bw-px\b|\bh-px\b/);
+    }
 
     // The last child ends the trunk and has no parent-stem (no children).
     expect(lines("thr_w2", "elbow")).toBe(1);

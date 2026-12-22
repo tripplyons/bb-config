@@ -28,6 +28,7 @@
     "@types/node": "^22.0.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
+    "bb-config-shared": "file:../shared",
     "better-sqlite3": "^13.0.3",
     "clsx": "^2.1.1",
     "cron-parser": "^5.10.7",

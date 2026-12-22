@@ -61,8 +61,10 @@ const SECTION_META: readonly { id: AutoSectionId; label: string }[] = [
 const ARCHIVED_PAGE_SIZE = 50;
 
 /*
- * Tree connector geometry, in rem so it scales with the root font size. All lines are 1px
- * wide. Apply opacity once to the gutter so the curved elbow and trunk blend as one line.
+ * Tree connector geometry, in rem so it scales with the root font size. Draw every line as a
+ * 1px border, never as a 1px-wide fill: at a fractional zoom such as 90%, browsers round
+ * border widths down but snap fills up, so a mix gives lines of different thickness. Apply
+ * opacity once to the gutter so the curved elbow and trunk blend as one line.
  */
 /** Horizontal indent per nesting level. */
 const TREE_STEP_REM = 1.25;
@@ -83,7 +85,6 @@ const ELBOW_RADIUS_REM = TREE_STEP_REM - TRUNK_OFFSET_REM;
 const LEAF_SLOT_REM = 1.25;
 /** The vertical gap between rows (gap-0.5), which lines must bridge. */
 const ROW_GAP_REM = 0.125;
-const TREE_LINE_BG = "bg-muted-foreground/40";
 
 export const SECTION_ACTION_CLASS = "inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
 export const SECTION_CLASS = "flex flex-col gap-0.5";
@@ -292,22 +293,10 @@ const ThreadRow = memo(function ThreadRow({
                     left: `${column * TREE_STEP_REM + TRUNK_OFFSET_REM}rem`,
                     top: `-${ROW_GAP_REM}rem`,
                   }}
-                  className="absolute bottom-0 w-px bg-current"
+                  className="absolute bottom-0 border-l border-current"
                 />
               ) : null,
             )}
-            {/* The trunk from the row above, curving into this row at its title line. */}
-            <span
-              data-tree-line="elbow"
-              style={{
-                left: `${trunkLeftRem}rem`,
-                top: `-${ROW_GAP_REM}rem`,
-                width: `${ELBOW_RADIUS_REM}rem`,
-                height: `calc(${ROW_GAP_REM + TITLE_CENTER_REM}rem + 1px)`,
-                borderBottomLeftRadius: `${ELBOW_RADIUS_REM}rem`,
-              }}
-              className="absolute border-b border-l border-current"
-            />
             {trunkContinues ? (
               <span
                 data-tree-line="trunk"
@@ -315,28 +304,33 @@ const ThreadRow = memo(function ThreadRow({
                   left: `${trunkLeftRem}rem`,
                   top: `-${ROW_GAP_REM}rem`,
                 }}
-                className="absolute bottom-0 w-px bg-current"
+                className="absolute bottom-0 border-l border-current"
               />
             ) : null}
+            {/* The trunk from the row above, curving into this row at its title line. The arm
+                ends at the left edge of the row's highlight box. A row with a chevron starts
+                its box at the gutter; a row without one starts it after the leaf slot. */}
+            <span
+              data-tree-line="elbow"
+              style={{
+                left: `${trunkLeftRem}rem`,
+                top: `-${ROW_GAP_REM}rem`,
+                width: `${ELBOW_RADIUS_REM + (hasChildren ? 0 : LEAF_SLOT_REM)}rem`,
+                height: `calc(${ROW_GAP_REM + TITLE_CENTER_REM}rem + 1px)`,
+                borderBottomLeftRadius: `${ELBOW_RADIUS_REM}rem`,
+              }}
+              className="absolute border-b border-l border-current"
+            />
           </div>
         ) : null}
 
         {visualDepth > 0 && !hasChildren ? (
-          // Every connector ends at the left edge of a row's highlight box. A row with a
-          // chevron starts its box at the gutter. A row without one starts it after this
-          // slot, so the arm that crosses the slot never enters the box.
           <span
             aria-hidden="true"
             data-tree-spacer=""
             style={{ width: `${LEAF_SLOT_REM}rem` }}
-            className="pointer-events-none relative shrink-0 self-stretch select-none"
-          >
-            <span
-              data-tree-line="leaf-arm"
-              style={{ top: `${TITLE_CENTER_REM}rem` }}
-              className={cn("absolute inset-x-0 h-px", TREE_LINE_BG)}
-            />
-          </span>
+            className="pointer-events-none shrink-0"
+          />
         ) : null}
 
         <div
@@ -357,10 +351,7 @@ const ThreadRow = memo(function ThreadRow({
               aria-hidden="true"
               data-tree-line="parent-stem"
               style={{ left: `${TRUNK_OFFSET_REM}rem` }}
-              className={cn(
-                "pointer-events-none absolute top-[1.375rem] bottom-0 w-px",
-                TREE_LINE_BG,
-              )}
+              className="pointer-events-none absolute top-[1.375rem] bottom-0 border-l border-muted-foreground/40"
             />
           ) : null}
         {hasChildren ? (

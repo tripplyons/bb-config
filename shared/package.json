@@ -1,0 +1,14 @@
+{
+  "name": "bb-config-shared",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Source shared by the local bb plugins. Lists the files whose Tailwind classes each plugin build must include.",
+  "bb": {
+    "pluginTailwindContent": [
+      "auto-sidebar/**/*.{ts,tsx}",
+      "bots/**/*.{ts,tsx}",
+      "thread-preview/**/*.{ts,tsx}"
+    ]
+  }
+}

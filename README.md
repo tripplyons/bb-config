@@ -50,7 +50,7 @@ For [Microsoft FreeHand](https://github.com/microsoft/FreeHand), run `uv tool in
 
 BB displays one thread list at a time. The saved provider, `bots/threads`, uses the same thread rows, section state, and actions as Auto Sidebar. Switch to `auto-sidebar/auto-sidebar` in Appearance to show just the threads.
 
-Bots and Auto Sidebar import [the thread list](shared/auto-sidebar/thread-list.tsx). Both plugins and Thread Graph use [shared previews](shared/thread-preview/). Each resolves types from its own install through [shared/tsconfig.paths.json](shared/tsconfig.paths.json). Run preview tests in `bb-plugin-thread-graph/` and thread-list tests in `bb-plugin-auto-sidebar/`.
+Bots and Auto Sidebar import [the thread list](shared/auto-sidebar/thread-list.tsx). Both plugins and Thread Graph use [shared previews](shared/thread-preview/). Each resolves types from its own install through [shared/tsconfig.paths.json](shared/tsconfig.paths.json). A plugin build only scans its own folder for Tailwind classes, so Bots and Auto Sidebar also declare `shared/` as a dependency. [Its package.json](shared/package.json) lists the files to scan. Run preview tests in `bb-plugin-thread-graph/` and thread-list tests in `bb-plugin-auto-sidebar/`.
 
 ## Other files
 
